@@ -62,6 +62,7 @@ def get_uterm(term: "Condition") -> "Uniterm":
 
 def update_ns_managers(formula, ns_mapping):
     from fuxi.Rete.RuleStore import N3Builtin
+
     if isinstance(formula, And):
         for f in formula.formulae:
             if not isinstance(f, N3Builtin):

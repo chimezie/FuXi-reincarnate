@@ -23,6 +23,7 @@ LOG_NS = Namespace("http://www.w3.org/2000/10/swap/log#")
 MATH_NS = Namespace("http://www.w3.org/2000/10/swap/math#")
 EULER_NS = Namespace("http://eulersharp.sourceforge.net/2003/03swap/owl-rules#")
 
+
 def LogNotEqualTo(subject, object_):
     """
     Equality in this sense is actually the same URI.
@@ -43,6 +44,7 @@ def LogEqualTo(subject, object_):
         return s == o
 
     return func
+
 
 class FunctionalBuiltinError(ValueError):
     """A functional built-in is used in a way FuXi cannot evaluate (result in a rule head, or never used)."""
@@ -69,7 +71,11 @@ class Expression(Identifier):
         Every leaf term of this expression, in order: variables and literals. A nested expression is replaced by its own
         leaf terms, so ``math:product(math:sum(?a, 1), ?b)`` gives ``[?a, 1, ?b]``.
         """
-        return [leaf for arg in self.args for leaf in (arg.arguments if isinstance(arg, Expression) else [arg])]
+        return [
+            leaf
+            for arg in self.args
+            for leaf in (arg.arguments if isinstance(arg, Expression) else [arg])
+        ]
 
     @property
     def variables(self):
@@ -106,11 +112,16 @@ class Expression(Identifier):
             if not isinstance(number, (int, float, Decimal)):
                 return None
             values.append(number)
-        if any(isinstance(v, float) for v in values):  # Decimal and float do not mix in Python arithmetic
+        if any(
+            isinstance(v, float) for v in values
+        ):  # Decimal and float do not mix in Python arithmetic
             values = [float(v) for v in values]
         try:
             return Literal(FUNCTIONS[self.function](values))
-        except (ArithmeticError, ValueError):  # e.g. division by zero: the rule simply does not apply
+        except (
+            ArithmeticError,
+            ValueError,
+        ):  # e.g. division by zero: the rule simply does not apply
             return None
 
 
@@ -163,56 +174,67 @@ FUNCTION_ARITY = {
     MATH_NS.remainder: 2,
 }
 
+
 @dataclass(frozen=True)
 class FilterKind:
-    '''What a family of literal filters accepts, how it unwraps a Literal, and which rule terms wait for evaluation.'''
+    """What a family of literal filters accepts, how it unwraps a Literal, and which rule terms wait for evaluation."""
+
     name: str
     accepts: Callable[[Literal], bool]
     value: Callable[[Literal], Any]
     deferred: tuple[type, ...]
 
+
 # The two families: module constants, each a FilterKind
 NUMERIC = FilterKind(
-    name='math',
+    name="math",
     accepts=lambda literal: isinstance(literal.toPython(), (int, float, Decimal)),
     value=Literal.toPython,  # "2"^^xsd:integer -> 2, so the predicate compares Python numbers
-    deferred=(Variable, Expression),  # an Expression (functional built-in) is computed only at evaluation
+    deferred=(
+        Variable,
+        Expression,
+    ),  # an Expression (functional built-in) is computed only at evaluation
 )
 STRING = FilterKind(
-    name='string',
-    accepts=lambda literal: True,  # any Literal: cwm's string: built-ins work on the lexical form
+    name="string",
+    accepts=lambda literal: (
+        True
+    ),  # any Literal: cwm's string: built-ins work on the lexical form
     value=str,  # Literal("abc") -> 'abc', so the predicate compares Python strings
     deferred=(Variable,),
 )
 
+
 def _check_operands(kind, builtin, terms):
-    '''
+    """
     Assert that every term is a `Literal` this family accepts. Shared by the parse-time and evaluation-time checks
     (it replaces the loops in `_comparator` and `_math_term_checks`).
 
     kind: the `FilterKind` whose `accepts` decides.
     builtin: the predicate's name, for the error message.
     terms: the terms to check.
-        '''
+    """
     for term in terms:
         assert isinstance(term, Literal) and kind.accepts(term), (
-            f'{builtin} can only be used with {kind.name} Literals ({term})')
+            f"{builtin} can only be used with {kind.name} Literals ({term})"
+        )
 
 
 def _compare(kind, compare, l, r):
-    '''
+    """
     Evaluate a filter: check both operands, unwrap them, and apply the predicate (replaces `_comparator`). It is
     stored as `partial(_compare, kind, compare)`, so the rule engine calls it as `func(lhs, rhs)`.
 
     kind: the `FilterKind` that checks and unwraps the operands.
     compare: the predicate, `compare(a, b) -> bool` over unwrapped values.
     l, r: the bound `Literal` operands (the subject and object of the built-in).
-    '''
+    """
     _check_operands(kind, compare.__name__, (l, r))
     return compare(kind.value(l), kind.value(r))
 
+
 def literal_filter(kind, compare):
-    '''
+    """
     Turn a predicate over Python values into a `FILTERS` factory for one family (replaces `math_filter`). Used as a
     decorator through its partials, `math_filter` and `string_filter`.
 
@@ -220,94 +242,119 @@ def literal_filter(kind, compare):
     compare: the predicate being decorated, `compare(a, b) -> bool`.
 
     Returns `factory(a, b)`, which the rule store calls while parsing.
-    '''
+    """
+
     @wraps(compare)
     def factory(a, b):  # parse time: check only the constants
-        '''
+        """
         Check the rule's constant terms, skipping those in `kind.deferred` (replaces `_math_term_checks`), and return
         the evaluation function.
 
         a, b: the built-in's subject and object, as written in the rule (constants, variables or expressions).
-        '''
-        _check_operands(kind, compare.__name__, [t for t in (a, b) if not isinstance(t, kind.deferred)])
+        """
+        _check_operands(
+            kind,
+            compare.__name__,
+            [t for t in (a, b) if not isinstance(t, kind.deferred)],
+        )
         return partial(_compare, kind, compare)  # evaluation time
+
     return factory
+
 
 math_filter = partial(literal_filter, NUMERIC)
 string_filter = partial(literal_filter, STRING)
+
 
 @math_filter
 def MathEqualTo(a, b):
     return a == b
 
+
 @math_filter
 def MathGreaterThan(a, b):
     return a > b
+
 
 @math_filter
 def MathLessThan(a, b):
     return a < b
 
+
 @math_filter
 def MathNotEqualTo(a, b):
     return a != b
+
 
 @math_filter
 def MathNotGreaterThan(a, b):
     return a <= b
 
+
 @math_filter
 def MathNotLessThan(a, b):
     return a >= b
+
 
 @string_filter
 def StringStartsWith(a, b):
     return a.startswith(b)
 
+
 @string_filter
 def StringEndsWith(a, b):
     return a.endswith(b)
+
 
 @string_filter
 def StringContainsIgnoringCase(a, b):
     return b.lower() in a.lower()
 
+
 @string_filter
 def StringNotEqualIgnoringCase(a, b):
     return a.lower() != b.lower()
+
 
 @string_filter
 def StringEqualIgnoringCase(a, b):
     return str(a).lower() == str(b).lower()
 
+
 @string_filter
 def StringNotGreaterThan(a, b):
     return a <= b
+
 
 @string_filter
 def StringNotLessThan(a, b):
     return a >= b
 
+
 @string_filter
 def StringMatches(a, b):
-    return search(b,a)
+    return search(b, a)
 
 
 @string_filter
 def StringNotMatches(a, b):
     return not search(b, a)
 
+
 @string_filter
 def StringContains(a, b):
     return b in a
+
 
 @string_filter
 def StringGreaterThan(a, b):
     return str(a) > str(b)
 
+
 @string_filter
 def StringLessThan(a, b):
     return str(a) < str(b)
+
 
 FILTERS = {
     LOG_NS.equalTo: LogEqualTo,

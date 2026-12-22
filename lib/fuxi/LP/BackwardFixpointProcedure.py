@@ -1057,7 +1057,11 @@ class BackwardFixpointProcedure(object):
         ns_mapping = (
             ns_mapping
             if ns_mapping is not None and ns_mapping
-            else (dict(ns_mgd_uniterm.ns_manager.namespaces()) if hasattr(ns_mgd_uniterm, 'ns_manager') else {})
+            else (
+                dict(ns_mgd_uniterm.ns_manager.namespaces())
+                if hasattr(ns_mgd_uniterm, "ns_manager")
+                else {}
+            )
             if ns_mgd_uniterm is not None
             else None
         )

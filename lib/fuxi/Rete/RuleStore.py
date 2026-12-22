@@ -29,7 +29,7 @@ from .BuiltinPredicates import (
     Expression,
     FunctionalBuiltinError,
     term_variables,
-    STRING_NS
+    STRING_NS,
 )
 from fuxi.types import MutableBindings, RDFNode, RDFTerm, Triple
 
@@ -68,9 +68,7 @@ class N3Builtin(object):
 
     def _mentioned_variables(self):
         return [
-            var
-            for arg in [self.argument, self.result]
-            for var in term_variables(arg)
+            var for arg in [self.argument, self.result] for var in term_variables(arg)
         ]
 
     def is_second_order(self) -> bool:
@@ -392,9 +390,14 @@ BuiltIn used out of order
         inline_only = {}  # formula id -> {result variable: Expression} for results that were only inlined
         for formula in list(self.formulae.values()):
             items = list(formula.triples)
-            defs, others = {}, []  # defs: result variable -> (function, args); others: filters to add
+            defs, others = (
+                {},
+                [],
+            )  # defs: result variable -> (function, args); others: filters to add
             kept = []
-            is_body = formula.identifier in {lhs for lhs, _ in self.rules} #we are dealing with the rule body/antecedent
+            is_body = formula.identifier in {
+                lhs for lhs, _ in self.rules
+            }  # we are dealing with the rule body/antecedent
             for item in items:
                 predicate_name = item[1] if isinstance(item, tuple) else None
                 if isinstance(item, tuple) and predicate_name in FUNCTIONS:
@@ -402,7 +405,9 @@ BuiltIn used out of order
                         s, p, o = item
                         args = list(self._lists[s])
                         arity = FUNCTION_ARITY[p]
-                        if (arity is None and len(args) < 2) or (arity and len(args) != arity):
+                        if (arity is None and len(args) < 2) or (
+                            arity and len(args) != arity
+                        ):
                             raise FunctionalBuiltinError(
                                 "functional built-in %s takes %s arguments, got %s"
                                 % (p, arity or "two or more", len(args))
@@ -412,12 +417,25 @@ BuiltIn used out of order
                         else:  # a second definition of one variable, or a constant result: an equality test
                             others.append((p, args, o))
                     elif is_body:
-                        raise FunctionalBuiltinError(f"Improper use of the {predicate_name} builtin")
-                    else: #in head, assertion not computation
+                        raise FunctionalBuiltinError(
+                            f"Improper use of the {predicate_name} builtin"
+                        )
+                    else:  # in head, assertion not computation
                         kept.append(item)
                 else:
-                    if predicate_name and is_body and any([ns in predicate_name and predicate_name != LOG.implies for ns in [STRING_NS, MATH_NS, LOG]]):
-                        raise FunctionalBuiltinError(f"Unsupported {predicate_name} builtin")
+                    if (
+                        predicate_name
+                        and is_body
+                        and any(
+                            [
+                                ns in predicate_name and predicate_name != LOG.implies
+                                for ns in [STRING_NS, MATH_NS, LOG]
+                            ]
+                        )
+                    ):
+                        raise FunctionalBuiltinError(
+                            f"Unsupported {predicate_name} builtin"
+                        )
                     kept.append(item)
             if not (defs or others):
                 continue
@@ -431,7 +449,9 @@ BuiltIn used out of order
                             "functional built-in results depend on each other in a cycle"
                         )
                     function, args = defs[term]
-                    reached.add(term)  # nested results count as used when the outer one is
+                    reached.add(
+                        term
+                    )  # nested results count as used when the outer one is
                     return Expression(
                         function, [expr_of(a, seen + (term,)) for a in args]
                     )
@@ -457,19 +477,28 @@ BuiltIn used out of order
                     item.variables = item._mentioned_variables()
                 body.append(item)
             equal_to = self.filters[MATH_NS.equalTo]
-            for var in set(defs) - inlined:  # also bound by a pattern: test equality with the expression
+            for var in (
+                set(defs) - inlined
+            ):  # also bound by a pattern: test equality with the expression
                 expr = expr_of(var)
                 body.append(N3Builtin(MATH_NS.equalTo, equal_to(expr, var), expr, var))
             for function, args, result in others:
                 expr = Expression(function, [expr_of(a) for a in args])
                 other = expr_of(result)
-                body.append(N3Builtin(MATH_NS.equalTo, equal_to(expr, other), expr, other))
+                body.append(
+                    N3Builtin(MATH_NS.equalTo, equal_to(expr, other), expr, other)
+                )
 
-            #Leave out variables that appear in the head of a rule with this body.
-            unused = (inlined - used - reached) - {term
-                                                   for lhs, rhs in self.rules if lhs == formula.identifier
-                                                   for item in self.formulae.get(rhs, []) if isinstance(item, tuple)
-                                                   for term in item if isinstance(term, Variable)}
+            # Leave out variables that appear in the head of a rule with this body.
+            unused = (inlined - used - reached) - {
+                term
+                for lhs, rhs in self.rules
+                if lhs == formula.identifier
+                for item in self.formulae.get(rhs, [])
+                if isinstance(item, tuple)
+                for term in item
+                if isinstance(term, Variable)
+            }
             if unused:
                 raise FunctionalBuiltinError(
                     "functional built-in result %s is never compared; use it in a built-in such as math:lessThan"
@@ -483,7 +512,9 @@ BuiltIn used out of order
                 if isinstance(item, tuple) and inlined.intersection(item):
                     raise FunctionalBuiltinError(
                         "functional built-in result %s is used in the rule head; only comparisons of it are supported"
-                        % ", ".join("?%s" % v for v in sorted(inlined.intersection(item)))
+                        % ", ".join(
+                            "?%s" % v for v in sorted(inlined.intersection(item))
+                        )
                     )
 
     def _finalize(self):

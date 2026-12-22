@@ -21,7 +21,16 @@ from rdflib.graph import QuotedGraph, Graph
 from rdflib.namespace import NamespaceManager
 from rdflib.term import Identifier
 
-from .BuiltinPredicates import FILTERS
+from .BuiltinPredicates import (
+    FILTERS,
+    FUNCTION_ARITY,
+    FUNCTIONS,
+    MATH_NS,
+    Expression,
+    FunctionalBuiltinError,
+    term_variables,
+    STRING_NS
+)
 from fuxi.types import MutableBindings, RDFNode, RDFTerm, Triple
 
 if TYPE_CHECKING:
@@ -55,31 +64,37 @@ class N3Builtin(object):
         self.argument = argument
         self.result = result
         self.func = func
-        self.variables = [
-            arg for arg in [self.argument, self.result] if isinstance(arg, Variable)
+        self.variables = self._mentioned_variables()
+
+    def _mentioned_variables(self):
+        return [
+            var
+            for arg in [self.argument, self.result]
+            for var in term_variables(arg)
         ]
 
     def is_second_order(self) -> bool:
         return False
 
+    def _substitute(self, term, var_mapping):
+        # An expression is rebuilt with the mapped variables inside it.
+        if isinstance(term, Expression):
+            return term.map_terms(var_mapping)
+        return var_mapping.get(term, term)
+
     def ground(self, var_mapping: "Mapping[RDFTerm, RDFTerm]") -> set[RDFTerm]:
-        applied_keys = set([self.argument, self.result]).intersection(
-            list(var_mapping.keys())
-        )
-        self.argument = var_mapping.get(self.argument, self.argument)
-        self.result = var_mapping.get(self.result, self.result)
+        applied_keys = set(self.variables).intersection(list(var_mapping.keys()))
+        self.argument = self._substitute(self.argument, var_mapping)
+        self.result = self._substitute(self.result, var_mapping)
         return applied_keys
 
     def is_ground(self) -> bool:
-        for term in [self.result, self.argument]:
-            if isinstance(term, Variable):
-                return False
-        return True
+        return not self._mentioned_variables()
 
     def rename_variables(self, var_mapping: "Mapping[RDFTerm, RDFTerm]") -> None:
         if var_mapping:
-            self.argument = var_mapping.get(self.argument, self.argument)
-            self.result = var_mapping.get(self.result, self.result)
+            self.argument = self._substitute(self.argument, var_mapping)
+            self.result = self._substitute(self.result, var_mapping)
 
     def binds(self, var: Variable) -> bool:
         return True
@@ -364,7 +379,116 @@ BuiltIn used out of order
         list_triples.append((last_item_name, RDF.rest, RDF.nil))
         return list_triples
 
+    def _compile_functional_builtins(self):
+        """
+        Replace each functional built-in in a rule body (``(?a ?b) math:sum ?c``) by an Expression.
+
+        FuXi evaluates built-ins as filters over a variable binding. A functional built-in therefore does not become a
+        join node of its own: where its result is only compared (``?c math:lessThan 6``), the expression takes the
+        place of ``?c`` inside that filter. Where the result is also bound by a body pattern, or is a constant, the
+        built-in becomes an equality filter (``math:equalTo``) on the expression. A result used in the rule head, or
+        never used, is refused with FunctionalBuiltinError because neither can be evaluated here.
+        """
+        inline_only = {}  # formula id -> {result variable: Expression} for results that were only inlined
+        for formula in list(self.formulae.values()):
+            items = list(formula.triples)
+            defs, others = {}, []  # defs: result variable -> (function, args); others: filters to add
+            kept = []
+            is_body = formula.identifier in {lhs for lhs, _ in self.rules} #we are dealing with the rule body/antecedent
+            for item in items:
+                predicate_name = item[1] if isinstance(item, tuple) else None
+                if isinstance(item, tuple) and predicate_name in FUNCTIONS:
+                    if item[0] in self._lists:
+                        s, p, o = item
+                        args = list(self._lists[s])
+                        arity = FUNCTION_ARITY[p]
+                        if (arity is None and len(args) < 2) or (arity and len(args) != arity):
+                            raise FunctionalBuiltinError(
+                                "functional built-in %s takes %s arguments, got %s"
+                                % (p, arity or "two or more", len(args))
+                            )
+                        if isinstance(o, Variable) and o not in defs:
+                            defs[o] = (p, args)
+                        else:  # a second definition of one variable, or a constant result: an equality test
+                            others.append((p, args, o))
+                    elif is_body:
+                        raise FunctionalBuiltinError(f"Improper use of the {predicate_name} builtin")
+                    else: #in head, assertion not computation
+                        kept.append(item)
+                else:
+                    if predicate_name and is_body and any([ns in predicate_name and predicate_name != LOG.implies for ns in [STRING_NS, MATH_NS, LOG]]):
+                        raise FunctionalBuiltinError(f"Unsupported {predicate_name} builtin")
+                    kept.append(item)
+            if not (defs or others):
+                continue
+
+            reached = set()
+
+            def expr_of(term, seen=()):
+                if isinstance(term, Variable) and term in defs:
+                    if term in seen:
+                        raise FunctionalBuiltinError(
+                            "functional built-in results depend on each other in a cycle"
+                        )
+                    function, args = defs[term]
+                    reached.add(term)  # nested results count as used when the outer one is
+                    return Expression(
+                        function, [expr_of(a, seen + (term,)) for a in args]
+                    )
+                return term
+
+            pattern_vars = {
+                term
+                for item in kept
+                if isinstance(item, tuple)
+                for term in item
+                if isinstance(term, Variable)
+            }
+            inlined = {v for v in defs if v not in pattern_vars}
+            used = set()
+            body = []
+            for item in kept:
+                if isinstance(item, N3Builtin):
+                    for side in ("argument", "result"):
+                        term = getattr(item, side)
+                        if isinstance(term, Variable) and term in inlined:
+                            used.add(term)
+                            setattr(item, side, expr_of(term))
+                    item.variables = item._mentioned_variables()
+                body.append(item)
+            equal_to = self.filters[MATH_NS.equalTo]
+            for var in set(defs) - inlined:  # also bound by a pattern: test equality with the expression
+                expr = expr_of(var)
+                body.append(N3Builtin(MATH_NS.equalTo, equal_to(expr, var), expr, var))
+            for function, args, result in others:
+                expr = Expression(function, [expr_of(a) for a in args])
+                other = expr_of(result)
+                body.append(N3Builtin(MATH_NS.equalTo, equal_to(expr, other), expr, other))
+
+            #Leave out variables that appear in the head of a rule with this body.
+            unused = (inlined - used - reached) - {term
+                                                   for lhs, rhs in self.rules if lhs == formula.identifier
+                                                   for item in self.formulae.get(rhs, []) if isinstance(item, tuple)
+                                                   for term in item if isinstance(term, Variable)}
+            if unused:
+                raise FunctionalBuiltinError(
+                    "functional built-in result %s is never compared; use it in a built-in such as math:lessThan"
+                    % ", ".join("?%s" % v for v in sorted(unused))
+                )
+            formula.triples = body
+            inline_only[formula.identifier] = inlined
+        for lhs, rhs in self.rules:
+            inlined = inline_only.get(lhs, set())
+            for item in self.formulae.get(rhs, []):
+                if isinstance(item, tuple) and inlined.intersection(item):
+                    raise FunctionalBuiltinError(
+                        "functional built-in result %s is used in the rule head; only comparisons of it are supported"
+                        % ", ".join("?%s" % v for v in sorted(inlined.intersection(item)))
+                    )
+
     def _finalize(self):
+        self._compile_functional_builtins()
+
         def unroll_func(left, right):
             left_lists_to_unroll = []
             right_lists_to_unroll = []

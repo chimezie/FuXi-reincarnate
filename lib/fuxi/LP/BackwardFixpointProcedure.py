@@ -1018,7 +1018,7 @@ class BackwardFixpointProcedure(object):
                 if (
                     not self.push_down_mdbq
                     or (
-                        (body_pred_symbol in FILTERS and len(conj) == 1)
+                        (body_pred_symbol in FILTERS and len(conj) <= 1)
                         or (
                             body_pred_symbol in self.derived_predicates
                             or is_hybrid_predicate(body_literal, self.hybrid_predicates)
@@ -1057,7 +1057,7 @@ class BackwardFixpointProcedure(object):
         ns_mapping = (
             ns_mapping
             if ns_mapping is not None and ns_mapping
-            else (dict(ns_mgd_uniterm.ns_manager.namespaces()))
+            else (dict(ns_mgd_uniterm.ns_manager.namespaces()) if hasattr(ns_mgd_uniterm, 'ns_manager') else {})
             if ns_mgd_uniterm is not None
             else None
         )

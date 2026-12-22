@@ -4,18 +4,24 @@
 See: http://www.w3.org/2000/10/swap/doc/CwmBuiltins
 """
 
+import operator
 import unittest
+from dataclasses import dataclass
+from decimal import Decimal
+from functools import reduce, partial, wraps
 from io import StringIO
+from typing import Callable, Any
+from re import search
 
 from rdflib.graph import Graph
 from rdflib.util import first
 from rdflib import Namespace, Variable, Literal, URIRef
+from rdflib.term import Identifier
 
 STRING_NS = Namespace("http://www.w3.org/2000/10/swap/string#")
 LOG_NS = Namespace("http://www.w3.org/2000/10/swap/log#")
 MATH_NS = Namespace("http://www.w3.org/2000/10/swap/math#")
 EULER_NS = Namespace("http://eulersharp.sourceforge.net/2003/03swap/owl-rules#")
-
 
 def LogNotEqualTo(subject, object_):
     """
@@ -38,185 +44,292 @@ def LogEqualTo(subject, object_):
 
     return func
 
-
-def StringContains(subject, object_):
-    for term in [subject, object_]:
-        if not isinstance(term, Variable):
-            assert isinstance(term, Literal), (
-                "str:greaterThan can only be used with Literals. (%s)" % term
-            )
-
-    def containsF(s, o):
-        return s[-1].contains(o[-1])
-
-    return containsF
+class FunctionalBuiltinError(ValueError):
+    """A functional built-in is used in a way FuXi cannot evaluate (result in a rule head, or never used)."""
 
 
-def StringGreaterThan(subject, object_):
-    for term in [subject, object_]:
-        if not isinstance(term, Variable):
-            assert isinstance(term, Literal), (
-                "str:greaterThan can only be used with Literals: (%s)" % term
-            )
+class Expression(Identifier):
+    """
+    A computed term: a functional built-in (``math:sum`` ...) applied to arguments that are variables, literals or other
+    expressions. It stands where a comparison built-in expects a value, and is evaluated against a binding when the
+    filter runs. It is an rdflib ``Identifier`` (a ``str``) so the places that hash, sort or print rule terms still work.
+    """
 
-    def greaterThanF(s, o):
-        for term in [s, o]:
-            assert isinstance(term, Literal), (
-                "str:greaterThan can only be used with Literals: %s %s" % (s, o)
-            )
-        return str(s) > str(o)
+    def __new__(cls, function, args):
+        text = "%s(%s)" % (function, ", ".join(str(a) for a in args))
+        return super().__new__(cls, text)
 
-    return greaterThanF
+    def __init__(self, function, args):
+        self.function = function  # the built-in's predicate URI, e.g. math:sum
+        self.args = tuple(args)
 
+    @property
+    def arguments(self):
+        """
+        Every leaf term of this expression, in order: variables and literals. A nested expression is replaced by its own
+        leaf terms, so ``math:product(math:sum(?a, 1), ?b)`` gives ``[?a, 1, ?b]``.
+        """
+        return [leaf for arg in self.args for leaf in (arg.arguments if isinstance(arg, Expression) else [arg])]
 
-def StringLessThan(subject, object_):
-    for term in [subject, object_]:
-        if not isinstance(term, Variable):
-            assert isinstance(term, Literal), (
-                "str:lessThan can only be used with Literals (%s)" % term
-            )
+    @property
+    def variables(self):
+        found = []
+        for arg in self.args:
+            if isinstance(arg, Variable):
+                found.append(arg)
+            elif isinstance(arg, Expression):
+                found.extend(arg.variables)
+        return found
 
-    def lessThanF(s, o):
-        for term in [s, o]:
-            assert isinstance(term, Literal), (
-                "str:lessThan can only be used with Literals: %s %s" % (s, o)
-            )
-        return s < o
-        # return str(s) < str(o)
+    def map_terms(self, mapping):
+        """Return a copy with every variable that ``mapping`` names replaced (recursing into nested expressions)."""
+        return Expression(
+            self.function,
+            [
+                arg.map_terms(mapping)
+                if isinstance(arg, Expression)
+                else mapping.get(arg, arg)
+                if isinstance(arg, Variable)
+                else arg
+                for arg in self.args
+            ],
+        )
 
-    return lessThanF
-
-
-def StringEqualIgnoringCase(subject, object_):
-    pass
-
-
-# def MathProduct(arguments):
-#    def productF(bindings):
-#        return eval(' * '.join([isinstance(arg, Variable) \
-#                   and 'bindings[u"%s"]' % arg or str(arg)
-#                                       for arg in arguments]))
-#    return productF
-
-
-def MathEqualTo(subject, object_):
-    for term in [subject, object_]:
-        if not isinstance(term, Variable):
-            assert isinstance(term, Literal), (
-                "math:equalTo can only be used with Literals (%s)" % term
-            )
-            assert isinstance(term.toPython(), (int, float)), (
-                "math:equalTo can only be used " + "with Numeric Literals (%s)" % term
-            )
-
-    def func(s, o):
-        for term in [s, o]:
-            assert isinstance(term, Literal), (
-                "math:equalTo can only be used with Literals (%s)" % term
-            )
-            assert isinstance(term.toPython(), (int, float)), (
-                "math:equalTo can only be used with " + "Numeric Literals (%s)" % term
-            )
-        return s.toPython() == o.toPython()
-
-    return func
+    def evaluate(self, binding):
+        """The Literal this expression denotes under ``binding``, or None when an argument is unbound or not numeric."""
+        values = []
+        for arg in self.args:
+            value = resolve(arg, binding)
+            if not isinstance(value, Literal) or isinstance(value.toPython(), bool):
+                return None
+            number = value.toPython()
+            if not isinstance(number, (int, float, Decimal)):
+                return None
+            values.append(number)
+        if any(isinstance(v, float) for v in values):  # Decimal and float do not mix in Python arithmetic
+            values = [float(v) for v in values]
+        try:
+            return Literal(FUNCTIONS[self.function](values))
+        except (ArithmeticError, ValueError):  # e.g. division by zero: the rule simply does not apply
+            return None
 
 
-def MathGreaterThan(subject, object_):
-    for term in [subject, object_]:
-        if not isinstance(term, Variable):
-            assert isinstance(term, Literal), (
-                "math:lessThan can only be used with Literals (%s)" % term
-            )
-            assert isinstance(term.toPython(), (int, float)), (
-                "math:lessThan can only be used with " + "Numeric Literals (%s)" % term
-            )
-
-    def greaterThanF(s, o):
-        for term in [s, o]:
-            assert isinstance(term, Literal), (
-                "math:greaterThan can only be used with Literals (%s)" % term
-            )
-            assert isinstance(term.toPython(), (int, float)), (
-                "math:greaterThan can only be used "
-                + "with Numeric Literals (%s)" % term
-            )
-        return s.toPython() > o.toPython()
-
-    return greaterThanF
+def resolve(term, binding):
+    """The value of a rule term under ``binding``: a variable's binding, an expression's value, or the term itself."""
+    if isinstance(term, Variable):
+        return binding.get(term)
+    if isinstance(term, Expression):
+        return term.evaluate(binding)
+    return term
 
 
-def MathLessThan(subject, object_):
-    for term in [subject, object_]:
-        if not isinstance(term, Variable):
-            assert isinstance(term, Literal), (
-                "math:lessThan can only be used with Literals (%s)" % term
-            )
-            assert isinstance(term.toPython(), (int, float)), (
-                "math:lessThan can only be used with " + "Numeric Literals. (%s)" % term
-            )
-
-    def lessThanF(s, o):
-        for term in [s, o]:
-            assert isinstance(term, Literal), (
-                "math:lessThan can only be used with Literals (%s)" % term
-            )
-            assert isinstance(term.toPython(), (int, float)), (
-                "math:lessThan can only be used with " + "Numeric Literals (%s)" % term
-            )
-        return s.toPython() < o.toPython()
-
-    return lessThanF
+def term_variables(term):
+    """The variables a built-in argument mentions: itself if a variable, those inside it if an expression."""
+    if isinstance(term, Variable):
+        return [term]
+    if isinstance(term, Expression):
+        return term.variables
+    return []
 
 
-def MathNotLessThan(subject, object_):
-    for term in [subject, object_]:
-        if not isinstance(term, Variable):
-            assert isinstance(term, Literal), (
-                "math:notLessThan can only be used with Literals (%s)" % term
-            )
-            assert isinstance(term.toPython(), (int, float)), (
-                "math:lessThan can only be used with " + "Numeric Literals (%s)" % term
-            )
-
-    def nLessThanF(s, o):
-        for term in [s, o]:
-            assert isinstance(term, Literal), (
-                "math:notLessThan can only be used with Literals"
-            )
-            assert isinstance(term.toPython(), (int, float)), (
-                "math:lessThan can only be used with " + "Numeric Literals (%s)" % term
-            )
-        return not (s.toPython() < o.toPython())
-
-    return nLessThanF
+def _fold(op):
+    return lambda values: reduce(op, values)
 
 
-FUNCTIONS = {}
+def _quotient(values):
+    a, b = values
+    if isinstance(a, int) and isinstance(b, int) and a % b == 0:
+        return a // b
+    return a / b
+
+
+# Functional built-ins: the argument list (a list-valued subject in N3) is folded to one number. The name of each is
+# the swap/cwm one (http://www.w3.org/2000/10/swap/doc/CwmBuiltins).
+FUNCTIONS = {
+    MATH_NS.sum: _fold(operator.add),
+    MATH_NS.difference: _fold(operator.sub),
+    MATH_NS.product: _fold(operator.mul),
+    MATH_NS.quotient: _quotient,
+    MATH_NS.integerQuotient: lambda values: int(values[0] // values[1]),
+    MATH_NS.remainder: lambda values: values[0] % values[1],
+}
+# The number of arguments each takes: None is any number of at least two.
+FUNCTION_ARITY = {
+    MATH_NS.sum: None,
+    MATH_NS.difference: 2,
+    MATH_NS.product: None,
+    MATH_NS.quotient: 2,
+    MATH_NS.integerQuotient: 2,
+    MATH_NS.remainder: 2,
+}
+
+@dataclass(frozen=True)
+class FilterKind:
+    '''What a family of literal filters accepts, how it unwraps a Literal, and which rule terms wait for evaluation.'''
+    name: str
+    accepts: Callable[[Literal], bool]
+    value: Callable[[Literal], Any]
+    deferred: tuple[type, ...]
+
+# The two families: module constants, each a FilterKind
+NUMERIC = FilterKind(
+    name='math',
+    accepts=lambda literal: isinstance(literal.toPython(), (int, float, Decimal)),
+    value=Literal.toPython,  # "2"^^xsd:integer -> 2, so the predicate compares Python numbers
+    deferred=(Variable, Expression),  # an Expression (functional built-in) is computed only at evaluation
+)
+STRING = FilterKind(
+    name='string',
+    accepts=lambda literal: True,  # any Literal: cwm's string: built-ins work on the lexical form
+    value=str,  # Literal("abc") -> 'abc', so the predicate compares Python strings
+    deferred=(Variable,),
+)
+
+def _check_operands(kind, builtin, terms):
+    '''
+    Assert that every term is a `Literal` this family accepts. Shared by the parse-time and evaluation-time checks
+    (it replaces the loops in `_comparator` and `_math_term_checks`).
+
+    kind: the `FilterKind` whose `accepts` decides.
+    builtin: the predicate's name, for the error message.
+    terms: the terms to check.
+        '''
+    for term in terms:
+        assert isinstance(term, Literal) and kind.accepts(term), (
+            f'{builtin} can only be used with {kind.name} Literals ({term})')
+
+
+def _compare(kind, compare, l, r):
+    '''
+    Evaluate a filter: check both operands, unwrap them, and apply the predicate (replaces `_comparator`). It is
+    stored as `partial(_compare, kind, compare)`, so the rule engine calls it as `func(lhs, rhs)`.
+
+    kind: the `FilterKind` that checks and unwraps the operands.
+    compare: the predicate, `compare(a, b) -> bool` over unwrapped values.
+    l, r: the bound `Literal` operands (the subject and object of the built-in).
+    '''
+    _check_operands(kind, compare.__name__, (l, r))
+    return compare(kind.value(l), kind.value(r))
+
+def literal_filter(kind, compare):
+    '''
+    Turn a predicate over Python values into a `FILTERS` factory for one family (replaces `math_filter`). Used as a
+    decorator through its partials, `math_filter` and `string_filter`.
+
+    kind: the family (`NUMERIC` or `STRING`).
+    compare: the predicate being decorated, `compare(a, b) -> bool`.
+
+    Returns `factory(a, b)`, which the rule store calls while parsing.
+    '''
+    @wraps(compare)
+    def factory(a, b):  # parse time: check only the constants
+        '''
+        Check the rule's constant terms, skipping those in `kind.deferred` (replaces `_math_term_checks`), and return
+        the evaluation function.
+
+        a, b: the built-in's subject and object, as written in the rule (constants, variables or expressions).
+        '''
+        _check_operands(kind, compare.__name__, [t for t in (a, b) if not isinstance(t, kind.deferred)])
+        return partial(_compare, kind, compare)  # evaluation time
+    return factory
+
+math_filter = partial(literal_filter, NUMERIC)
+string_filter = partial(literal_filter, STRING)
+
+@math_filter
+def MathEqualTo(a, b):
+    return a == b
+
+@math_filter
+def MathGreaterThan(a, b):
+    return a > b
+
+@math_filter
+def MathLessThan(a, b):
+    return a < b
+
+@math_filter
+def MathNotEqualTo(a, b):
+    return a != b
+
+@math_filter
+def MathNotGreaterThan(a, b):
+    return a <= b
+
+@math_filter
+def MathNotLessThan(a, b):
+    return a >= b
+
+@string_filter
+def StringStartsWith(a, b):
+    return a.startswith(b)
+
+@string_filter
+def StringEndsWith(a, b):
+    return a.endswith(b)
+
+@string_filter
+def StringContainsIgnoringCase(a, b):
+    return b.lower() in a.lower()
+
+@string_filter
+def StringNotEqualIgnoringCase(a, b):
+    return a.lower() != b.lower()
+
+@string_filter
+def StringEqualIgnoringCase(a, b):
+    return str(a).lower() == str(b).lower()
+
+@string_filter
+def StringNotGreaterThan(a, b):
+    return a <= b
+
+@string_filter
+def StringNotLessThan(a, b):
+    return a >= b
+
+@string_filter
+def StringMatches(a, b):
+    return search(b,a)
+
+
+@string_filter
+def StringNotMatches(a, b):
+    return not search(b, a)
+
+@string_filter
+def StringContains(a, b):
+    return b in a
+
+@string_filter
+def StringGreaterThan(a, b):
+    return str(a) > str(b)
+
+@string_filter
+def StringLessThan(a, b):
+    return str(a) < str(b)
 
 FILTERS = {
     LOG_NS.equalTo: LogEqualTo,
-    LOG_NS.includes: None,
     LOG_NS.notEqualTo: LogNotEqualTo,
-    LOG_NS.notIncludes: None,
     MATH_NS.equalTo: MathEqualTo,
     MATH_NS.greaterThan: MathGreaterThan,
     MATH_NS.lessThan: MathLessThan,
-    MATH_NS.notEqualTo: None,
-    MATH_NS.notGreaterThan: None,
+    MATH_NS.notEqualTo: MathNotEqualTo,
+    MATH_NS.notGreaterThan: MathNotGreaterThan,
     MATH_NS.notLessThan: MathNotLessThan,
     STRING_NS.contains: StringContains,
-    STRING_NS.containsIgnoringCase: None,
-    STRING_NS.endsWith: None,
+    STRING_NS.containsIgnoringCase: StringContainsIgnoringCase,
+    STRING_NS.endsWith: StringEndsWith,
     STRING_NS.equalIgnoringCase: StringEqualIgnoringCase,
     STRING_NS.greaterThan: StringGreaterThan,
     STRING_NS.lessThan: StringLessThan,
-    STRING_NS.matches: None,
-    STRING_NS.notEqualIgnoringCase: None,
-    STRING_NS.notGreaterThan: None,
-    STRING_NS.notLessThan: None,
-    STRING_NS.notMatches: None,
-    STRING_NS.startsWith: None,
+    STRING_NS.matches: StringMatches,
+    STRING_NS.notEqualIgnoringCase: StringNotEqualIgnoringCase,
+    STRING_NS.notGreaterThan: StringNotGreaterThan,
+    STRING_NS.notLessThan: StringNotLessThan,
+    STRING_NS.notMatches: StringNotMatches,
+    STRING_NS.startsWith: StringStartsWith,
 }
 
 

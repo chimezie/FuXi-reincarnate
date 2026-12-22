@@ -11,6 +11,7 @@ Native Prolog-like Python implementation for RIF-Core, OWL 2, and SPARQL.
 import copy
 import itertools
 import sys
+from fuxi.Rete.BuiltinPredicates import resolve
 from collections.abc import Mapping
 from pprint import pprint
 
@@ -466,8 +467,8 @@ def invoke_rule(
                 if isinstance(body_literal, N3Builtin):
                     lhs = body_literal.argument
                     rhs = body_literal.result
-                    lhs = isinstance(lhs, Variable) and projected_bindings[lhs] or lhs
-                    rhs = isinstance(rhs, Variable) and projected_bindings[rhs] or rhs
+                    lhs = resolve(lhs, projected_bindings)
+                    rhs = resolve(rhs, projected_bindings)
                     assert lhs is not None and rhs is not None
                     if body_literal.func(lhs, rhs):
                         if debug:

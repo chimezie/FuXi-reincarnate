@@ -1,4 +1,4 @@
-"""Replicating tests for FuXi issues involving functional builtins
+"""Regression tests for the functional and filter built-ins (#12)
 
 The functional math built-ins (``(?a ?b) math:sum ?c`` and the others in ``FUNCTIONS``) are compiled at
 parse time by ``RuleStore._compile_functional_builtins`` into ``Expression`` terms inside the comparison filters of the
@@ -7,8 +7,7 @@ filters over bindings, never join nodes that bind a new variable.
 
 Run: ``uv run --active python -m pytest test/test_functional_builtin_issues.py -q``
 """
-from __future__ import annotations
-
+import re
 import subprocess
 import sys
 
@@ -18,6 +17,7 @@ PREFIXES = (
     "@prefix ex: <http://example.org/> .\n"
     "@prefix math: <http://www.w3.org/2000/10/swap/math#> .\n"
     "@prefix string: <http://www.w3.org/2000/10/swap/string#> .\n"
+    "@prefix log: <http://www.w3.org/2000/10/swap/log#> .\n"
 )
 CORE = "import sys; from fuxi.cli.core import main; main(sys.argv[1:])"
 PROOF = "import sys; from fuxi.cli.proof import main; main(sys.argv[1:])"
@@ -39,6 +39,11 @@ def subjects(stdout: str, predicate: str, obj: str) -> set[str]:
     return {ln.split()[0] for ln in stdout.splitlines() if ln.split()[1:3] == [predicate, obj]}
 
 
+def refusal(r: subprocess.CompletedProcess) -> str:
+    '''The error a refused rule ends with: the last line of stderr, or '' if the command succeeded. r: its result.'''
+    return r.stderr.strip().splitlines()[-1] if r.returncode else ''
+
+
 TYPE = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>"
 
 
@@ -51,64 +56,93 @@ The list-subject form for forward chaining: with `(?a 5) math:sum ?l . ?l math:l
     assert r.returncode == 0 and subjects(r.stdout, TYPE, HIT) == {"<http://example.org/u>"}
 
 
-@pytest.mark.xfail(strict=True, reason="a computed result in the head is refused")
-def test_functional_builtin_result_in_the_head_is_derived(tmp_path):
+def test_functional_builtin_result_in_the_head_is_refused(tmp_path):
     '''
-See: https://github.com/chimezie/FuXi-reincarnate/issues/12
-A functional math built-in's result cannot be used in a rule head (and the error names the wrong cause)
+    Regression test for #12, item 1: a computed value used in the rule head (`(?a 1) math:sum ?n` with `?n` in the head)
+    is refused with an error that mentions the rule head, instead of "never compared".
     '''
     r = run(tmp_path, "{ ?x ex:a ?a . (?a 1) math:sum ?n } => { ?x ex:next ?n } .")
-    assert r.returncode == 0
-    assert '<http://example.org/u> <http://example.org/next> "3"' in r.stdout
+    assert 'rule head' in refusal(r)
 
 
-@pytest.mark.xfail(strict=True, reason="the reversed form derives nothing, silently")
-def test_reversed_functional_builtin_form_answers_or_refuses(tmp_path):
+def test_reversed_functional_builtin_form_is_refused(tmp_path):
     '''
-See: https://github.com/chimezie/FuXi-reincarnate/issues/12
-A functional built-in written with the list as object (`?n math:sum (?a 1)`) matches nothing, silently
+    Regression test for #12, item 2: a functional built-in without a list subject (`?n math:sum (?a 1)`) is refused with
+    an error that names it, instead of silently matching nothing.
     '''
     r = run(tmp_path, "{ ?x ex:a ?a . ?n math:sum (?a 1) . ?n math:equalTo 3 } => { ?x a ex:Hit } .")
-    answered = subjects(r.stdout, TYPE, HIT) == {"<http://example.org/u>"}
-    refused = r.returncode != 0 and "built-in" in r.stderr.lower()
-    assert answered or refused
+    assert re.search('math[:#]sum', refusal(r))
 
 
-@pytest.mark.xfail(strict=True, reason="an unimplemented built-in is silently ignored")
-def test_unimplemented_builtin_is_reported(tmp_path):
-    '''
-See: https://github.com/chimezie/FuXi-reincarnate/issues/12
-A built-in FuXi does not implement (`math:negation`) is silently treated as an ordinary pattern
-    '''
-    r = run(tmp_path, "{ ?x ex:a ?a . (?a 1) math:negation ?n . ?n math:lessThan 0 } => { ?x a ex:Hit } .")
-    assert "built-in" in (r.stderr + r.stdout).lower() or r.returncode != 0
-
-
-@pytest.mark.xfail(strict=True, reason="FILTERS entries that are None crash at parse time")
 @pytest.mark.parametrize(
-    "body",
+    'body, builtin',
     [
-        "?x ex:a ?a . ?a math:notEqualTo 5",
-        "?x ex:a ?a . ?a math:notGreaterThan 5",
-        '?x ex:t ?t . ?t string:startsWith "ab"',
-        '?x ex:t ?t . ?t string:contains "b"',
+        ('?x ex:a ?a . (?a 1) math:negation ?n . ?n math:lessThan 0', 'negation'),
+        ('?x ex:t ?t . (?t "z") string:concatenation ?n . ?n string:contains "z"', 'concatenation'),
+        ('?x ex:t ?t . ?t log:includes "b"', 'includes'),
     ],
 )
-def test_listed_filter_builtins_work(tmp_path, body):
+def test_unimplemented_builtin_is_reported(tmp_path, body, builtin):
     '''
-See: https://github.com/chimezie/FuXi-reincarnate/issues/12
-Comparison and string built-ins listed in `FILTERS` as `None` crash at parse time; `string:contains` crashes when evaluated
+    Regression test for #12, item 3: a rule body that uses a `math:`, `string:` or `log:` built-in FuXi does not
+    implement is refused with an error that names it, instead of silently matching nothing.
+
+    body: the rule body.
+    builtin: the local name of the unsupported built-in, which the error must contain.
+    '''
+    r = run(tmp_path, f'{{ {body} }} => {{ ?x a ex:Hit }} .')
+    assert builtin in refusal(r)
+
+
+@pytest.mark.parametrize('predicate', ['math:negation', 'math:sum', 'log:includes'])
+def test_control_builtin_predicate_in_the_head_is_allowed(tmp_path, predicate):
+    '''
+    Control for #12, items 2 and 3: only rule bodies are checked for malformed or unsupported built-ins. A rule head
+    asserts triples, so it may use any predicate.
+
+    predicate: the built-in predicate the rule head asserts.
+    '''
+    r = run(tmp_path, f'{{ ?x ex:a ?a }} => {{ ?x {predicate} ?a }} .')
+    assert r.returncode == 0, r.stderr[-300:]
+    assert {ln.split()[0] for ln in r.stdout.splitlines() if ln} == {'<http://example.org/u>', '<http://example.org/v>'}
+
+
+@pytest.mark.parametrize(
+    'body, expected',
+    [
+        ('?x ex:a ?a . ?a math:notEqualTo 5', 'uv'),
+        ('?x ex:a ?a . ?a math:notGreaterThan 5', 'u'),
+        ('?x ex:t ?t . ?t string:startsWith "ab"', 'u'),
+        ('?x ex:t ?t . ?t string:endsWith "bc"', 'u'),
+        ('?x ex:t ?t . ?t string:contains "b"', 'u'),
+        ('?x ex:t ?t . ?t string:containsIgnoringCase "B"', 'u'),
+        ('?x ex:t ?t . ?t string:equalIgnoringCase "ABC"', 'u'),
+        ('?x ex:t ?t . ?t string:notEqualIgnoringCase "ABC"', 'v'),
+        ('?x ex:t ?t . ?t string:greaterThan "abc"', 'v'),
+        ('?x ex:t ?t . ?t string:lessThan "xyz"', 'u'),
+        ('?x ex:t ?t . ?t string:notGreaterThan "abc"', 'u'),
+        ('?x ex:t ?t . ?t string:notLessThan "xyz"', 'v'),
+        ('?x ex:t ?t . ?t string:matches "^a.c$"', 'u'),
+        ('?x ex:t ?t . ?t string:notMatches "^a.c$"', 'v'),
+    ],
+)
+def test_listed_filter_builtins_work(tmp_path, body, expected):
+    '''
+    Regression test for #12, item 4: the `math:` and `string:` filter built-ins listed in `FILTERS` load and evaluate,
+    instead of crashing because their entry is `None`, a stub, or calls a method `str` does not have.
+
+    body: the rule body, which tests `ex:a` (`ex:u` 2, `ex:v` 9) or `ex:t` (`ex:u` "abc", `ex:v` "xyz").
+    expected: the local names of the subjects the rule must derive, and no others.
     '''
     r = run(tmp_path, f"{{ {body} }} => {{ ?x a ex:Hit }} .")
     assert r.returncode == 0, r.stderr[-300:]
-    assert "<http://example.org/u>" in subjects(r.stdout, TYPE, HIT)
+    assert set(subjects(r.stdout, TYPE, HIT)) == {f'<http://example.org/{name}>' for name in expected}
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="StopIteration in build_natural_sip")
 def test_bfp_answers_a_rule_with_a_functional_builtin(tmp_path):
     '''
-See: https://github.com/chimezie/FuXi-reincarnate/issues/12
-`fuxi.proof` crashes with `StopIteration` in `build_natural_sip` on a rule body with a functional math built-in
+    Regression test for #12, item 5: `fuxi.proof` answers a query over a rule whose body has a functional math built-in
+    (`(?a 5) math:sum ?l . ?l math:lessThan 10`), instead of crashing with `StopIteration` in `build_natural_sip`.
     '''
     r = run(
         tmp_path,

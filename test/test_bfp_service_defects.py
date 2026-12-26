@@ -2,10 +2,10 @@
 Tests for backward chaining (BFP) over a remote SPARQL endpoint, using a tiny in-process
 endpoint and synthetic data.
 
-1. Open goals over-generate (still open, a strict ``xfail``). With the rule
+1. Open goals (fixed in #16). With the rule
    ``Visit(v), partOf(v, p), Period(p) => counts(v, p)``, where v1 is part of p1 and v2
-   of p2, the open query ``?v counts ?p`` returns all four pairs (the cross product).
-   Bound goals (``ex:v1 counts ?p``) return the right row.
+   of p2, the open query ``?v counts ?p`` must return those two pairs only, and not the
+   cross product.
 2. Built-ins in a rule body, used backward (fixed in #12 and #14). The sideways
    information passing (SIP) order must place a built-in after the patterns that bind
    its variables, even when only the built-in links two groups of patterns.
@@ -107,7 +107,7 @@ def solutions(url: str, rule: str, query: str) -> set[tuple[str, ...]]:
     }
 
 
-# --- 1. open goals over-generate ---
+# --- 1. open goals ---
 
 
 def test_control_a_bound_goal_returns_only_its_own_row(endpoint):
@@ -116,10 +116,13 @@ def test_control_a_bound_goal_returns_only_its_own_row(endpoint):
     }
 
 
-@pytest.mark.xfail(
-    strict=True, reason="open goal returns the cross product (4 rows, not 2)"
-)
 def test_an_open_goal_returns_only_the_joined_pairs(endpoint):
+    """
+    Regression test for #16, example 1: an open goal does not mix its answers.
+
+    The rows (v1, p1) and (v2, p2) used to be merged into one match, which then yielded
+    every combination. ``test_beta_join.py`` covers the same defect in forward chaining.
+    """
     assert solutions(endpoint, JOIN_RULE, "SELECT ?v ?p WHERE { ?v ex:counts ?p }") == {
         ("v1", "p1"),
         ("v2", "p2"),

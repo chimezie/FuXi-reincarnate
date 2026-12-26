@@ -360,6 +360,26 @@ def get_occurrence_id(uniterm, lookup=None):
     return pO
 
 
+def is_ready(literal, placed):
+    """
+    Whether a literal can come next in a SIP order. A pattern always can. A built-in only tests
+    or computes values, so all of its variables must already be bound.
+
+    literal: the body literal to place next.
+    placed: the body literals already placed, without the rule head.
+    """
+    if not isinstance(literal, N3Builtin):
+        return True
+    bound = {
+        arg
+        for earlier in placed
+        for arg in get_args(earlier, second_order=True)
+        if isinstance(arg, (Variable, BNode))
+    }
+    needed = {arg for arg in get_args(literal) if isinstance(arg, (Variable, BNode))}
+    return needed <= bound
+
+
 def find_full_sip(tpl, right):
     (rt, vars) = tpl
     if not vars:
@@ -376,12 +396,15 @@ def find_full_sip(tpl, right):
                 rt,
             )
     if len(right) == 1:
-        if set(get_args(right[0], second_order=True)).intersection(vars):
+        if is_ready(right[0], rt[1:]) and set(
+            get_args(right[0], second_order=True)
+        ).intersection(vars):
             # Valid End of recursion, return full SIP order
             yield rt + right
     else:
         # for every possible combination of left and right, trigger recursive
         # call
+        # accept a built-in only when the body literals already placed bind all of its variables.
         for item in right:
             _vars = set(
                 [
@@ -391,7 +414,7 @@ def find_full_sip(tpl, right):
                 ]
             )
             _inVars = set([v for v in vars])
-            if _vars.intersection(vars):
+            if _vars.intersection(vars) and is_ready(item, rt[1:]):
                 # There is an incoming arc, continue processing inductively on
                 # the rest of right
                 _inVars.update(_vars.difference(vars))
@@ -491,7 +514,22 @@ def build_natural_sip(
             found_sip = False
             sips = find_full_sip(([clause.head], None), clause.body)
             while not found_sip:
-                sip = next(sips)
+                sip = next(sips, None)
+                if sip is None:
+                    # Resolve the proper sip order
+                    patterns = []
+                    builtins = []
+                    for item in clause.body:
+                        (builtins if isinstance(item, N3Builtin) else patterns).append(
+                            item
+                        )
+                    sip = [clause.head] + patterns + builtins
+                    if not all([is_ready(builtin, patterns) for builtin in builtins]):
+                        raise InvalidSIPException(
+                            "No safe evaluation order for %s" % clause
+                        )
+                    ignore_unbound_d_preds = False
+                sip_graph = Graph()  # drop the arcs left by rejected orders
                 try:
                     reduce(collect_sip, iter_condition(And(sip)))
                     found_sip = True

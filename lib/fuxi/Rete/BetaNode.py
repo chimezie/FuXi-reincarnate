@@ -844,14 +844,13 @@ class BetaNode(Node):
                         common_vals = tuple(
                             [binding[var] for var in self.common_variables]
                         )
-                        l_tokens = self.memories[RIGHT_MEMORY].substitution_dict.get(
-                            common_vals, set()
-                        )
                         r_tokens = self.memories[LEFT_MEMORY].substitution_dict.get(
                             common_vals, set()
                         )
-                        joined_tokens = set(self._unroll_tokens(r_tokens | l_tokens))
-                        if joined_tokens:
+                        for left in list(r_tokens):
+                            joined_tokens = set(
+                                self._unroll_tokens([left, partial_inst])
+                            )
                             common_dict = dict(
                                 [
                                     (

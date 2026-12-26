@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # flake8: noqa
-from functools import lru_cache, reduce
+from functools import reduce
 
 from rdflib.graph import Graph
 from rdflib import BNode, Namespace, Variable
@@ -46,7 +46,6 @@ class ReteToken:
         "predicate",
         "object_",
         "binding_dict",
-        "_term_concat",
         "hash",
         "inferred",
         "pattern",
@@ -59,11 +58,12 @@ class ReteToken:
         self.predicate = (None, normalize_term(predicate))
         self.object_ = (None, normalize_term(object))
         self.binding_dict = {}
-        self._term_concat = self.concatenate_terms(
-            tuple(term[VALUE] for term in [self.subject, self.predicate, self.object_])
-        )
-        self.hash = hash(self._term_concat)
+        self.hash = hash(self.as_raw_tuples())
         self.inferred = False
+
+    def as_raw_tuples(self):
+        """Return the (pattern term, fact term) pairs that identify this token."""
+        return (self.subject, self.predicate, self.object_)
 
     def __hash__(self):
         """
@@ -77,13 +77,10 @@ class ReteToken:
         """
         return self.hash
 
-    @staticmethod
-    @lru_cache(maxsize=4096)
-    def concatenate_terms(values):
-        return reduce(lambda x, y: str(x) + str(y), values)
-
     def __eq__(self, other):
-        return hash(self) == hash(other)
+        if not isinstance(other, ReteToken):
+            return NotImplemented
+        return self.as_raw_tuples() == other.as_raw_tuples()
 
     @format_doctest_out
     def alpha_network_hash(self, term_hash):
@@ -149,7 +146,6 @@ class ReteToken:
             self.predicate = (thing.n3builtin.uri, self.predicate[VALUE])
             self.object_ = (thing.n3builtin.result, self.object_[VALUE])
             assert not self.binding_dict, self.binding_dict
-            bind_hash_items = []
             for var, val in [self.subject, self.predicate, self.object_]:
                 if (
                     var
@@ -157,11 +153,8 @@ class ReteToken:
                     and var not in self.binding_dict
                 ):
                     self.binding_dict[var] = val
-                    bind_hash_items.append(var + val)
-                else:
-                    bind_hash_items.append(val)
             # self.bindingDict := { var1 -> val1, var2 -> val2, ..  }
-            self.hash = hash(reduce(lambda x, y: x + y, bind_hash_items))
+            self.hash = hash(reduce(lambda x, y: x + y, self.as_raw_tuples()))
             return self
         elif isinstance(thing, AlphaNode):
             self.pattern = thing.triple_pattern
@@ -169,7 +162,6 @@ class ReteToken:
             self.predicate = (thing.triple_pattern[PREDICATE], self.predicate[VALUE])
             self.object_ = (thing.triple_pattern[OBJECT], self.object_[VALUE])
             assert not self.binding_dict, self.binding_dict
-            bind_hash_items = []
             for var, val in [self.subject, self.predicate, self.object_]:
                 if (
                     var
@@ -177,11 +169,8 @@ class ReteToken:
                     and var not in self.binding_dict
                 ):
                     self.binding_dict[var] = val
-                    bind_hash_items.append(var + val)
-                else:
-                    bind_hash_items.append(val)
             # self.bindingDict := { var1 -> val1, var2 -> val2, ..  }
-            self.hash = hash(reduce(lambda x, y: x + y, bind_hash_items))
+            self.hash = hash(self.as_raw_tuples())
             return self
         elif isinstance(thing, dict):
             rev_dict = dict([(v, k) for k, v in list(thing.items())])

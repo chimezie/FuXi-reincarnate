@@ -26,17 +26,9 @@ from pprint import pprint
 from .AlphaNode import AlphaNode, BuiltInAlphaNode, ReteToken
 from .BuiltinPredicates import Expression, resolve, term_variables
 from .Node import Node
-# from RuleStore import N3Builtin
-# from IteratorAlgebra import hash_join
-# from Util import xcombine
-# from ReteVocabulary import RETE_NS
-
-# from rdflib.graph import QuotedGraph, Graph
-# from rdflib.collection import Collection
 
 from rdflib import BNode, Literal, Namespace, RDF, Variable
 from rdflib.util import first
-from functools import reduce
 
 
 _XSD_NS = Namespace("http://www.w3.org/2001/XMLSchema#")
@@ -261,9 +253,7 @@ class PartialInstantiation(object):
         )
 
     def _generate_hash(self):
-        token_hashes = [hash(token) for token in self.tokens]
-        token_hashes.sort()
-        self.hash = hash(reduce(lambda x, y: x + y, token_hashes))
+        self.hash = hash(frozenset(self.tokens))
 
     def unify(self, left, right):
         """
@@ -325,7 +315,9 @@ class PartialInstantiation(object):
         return self.hash
 
     def __eq__(self, other):
-        return hash(self) == hash(other)
+        if not isinstance(other, PartialInstantiation):
+            return NotImplemented
+        return self.tokens == other.tokens
 
     def add(self, token, no_post_processing=False):
         """

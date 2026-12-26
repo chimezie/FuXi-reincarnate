@@ -7,6 +7,7 @@ from rdflib import BNode, Namespace, Variable
 
 from .Node import Node
 
+
 OWL_NS = Namespace("http://www.w3.org/2002/07/owl#")
 
 SUBJECT = 0
@@ -301,6 +302,8 @@ class AlphaNode(Node):
             LEFT_UNLINKING,
         )
 
+        if not default_intra_element_test(a_rete_token, self.triple_pattern):
+            return
         a_rete_token.bind_variables(self)
         for memory in self.descendent_memory:
             single_token = PartialInstantiation(

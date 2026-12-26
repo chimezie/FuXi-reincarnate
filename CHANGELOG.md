@@ -8,10 +8,14 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 ## [Unreleased]
 
 ### Added
+- Functional math built-ins in rule bodies for forward chaining: `math:sum`, `math:difference`, `math:product`, `math:quotient`, `math:integerQuotient`, `math:remainder`, written with a list subject, `(?a ?b) math:sum ?c`. The result may be compared (`?c math:lessThan 6`), tested for equality with a body variable or a constant, or nested in another function. A result used in the rule head, or never used, is refused with `FunctionalBuiltinError`. Not supported in backward chaining beyond what the comparison built-ins already do. Decimal literals are accepted by the comparison built-ins. Tests: `test/test_functional_builtins.py`.
 ### Changed
 ### Deprecated
 ### Removed
 ### Fixed
+- Rules that FuXi cannot evaluate are refused with a `FunctionalBuiltinError` that names the problem (#12, items 1 to 3): a computed value in the rule head (it was reported as "never compared"), a functional built-in without a list subject, such as `?n math:sum (?a 1)`, and a `math:`, `string:` or `log:` built-in that FuXi does not implement, such as `math:negation` or `log:includes` (both were silently ignored).
+- `fuxi.proof` (backward chaining) answers rules whose bodies contain comparison or functional math built-ins, instead of failing with `StopIteration` in `build_natural_sip` or `KeyError` in `specialize_conjuncts` (#12, item 5).
+- Every `math:` and `string:` comparison and test listed in `FILTERS` now works. `math:notEqualTo`, `math:notGreaterThan` and eight `string:` built-ins were registered as `None` and made rule loading fail with `TypeError`; `string:contains` and `string:equalIgnoringCase` crashed when evaluated. `string:lessThan` now compares lexical forms, as `string:greaterThan` does. `log:includes` and `log:notIncludes`, which were never implemented, are no longer registered as filters (#12, item 4).
 ### Security
 
 ---

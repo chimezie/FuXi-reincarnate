@@ -19,6 +19,7 @@ from fuxi.Horn.PositiveConditions import Exists
 from fuxi.Horn.PositiveConditions import SetOperator
 from fuxi.Horn.PositiveConditions import Uniterm
 from fuxi.Rete.RuleStore import N3Builtin
+from fuxi.Rete.BuiltinPredicates import Expression
 
 # from fuxi.Rete.Util import selective_memoize
 from rdflib.collection import Collection
@@ -302,7 +303,12 @@ def get_variables(term, second_order=False):
 
 def get_args(term, second_order=False):
     if isinstance(term, N3Builtin):
-        return [term.argument, term.result]
+        # a computed item (math:sum(?a, 5)) passes bindings through the terms inside it
+        return [
+            leaf
+            for item in (term.argument, term.result)
+            for leaf in (item.arguments if isinstance(item, Expression) else [item])
+        ]
     elif isinstance(term, Uniterm):
         args = []
         if term.op == RDF.type:

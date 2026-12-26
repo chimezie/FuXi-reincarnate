@@ -24,6 +24,7 @@ import os
 import unittest
 from pprint import pprint
 from .AlphaNode import AlphaNode, BuiltInAlphaNode, ReteToken
+from .BuiltinPredicates import Expression, resolve, term_variables
 from .Node import Node
 # from RuleStore import N3Builtin
 # from IteratorAlgebra import hash_join
@@ -884,17 +885,23 @@ class BetaNode(Node):
                 ].filter
                 new_consistent_bindings = [
                     term
-                    for term in [builtin.argument, builtin.result]
-                    if isinstance(term, Variable)
-                    and term not in partial_inst.joined_bindings
+                    for term in [
+                        *term_variables(builtin.argument),
+                        *term_variables(builtin.result),
+                    ]
+                    if term not in partial_inst.joined_bindings
                 ]
                 partial_inst.add_consistent_binding(new_consistent_bindings)
                 for binding in partial_inst.bindings:
-                    lhs = builtin.argument
-                    rhs = builtin.result
-                    lhs = binding.get(lhs) if isinstance(lhs, Variable) else lhs
-                    rhs = binding.get(rhs) if isinstance(rhs, Variable) else rhs
-                    assert lhs is not None and rhs is not None
+                    # a variable is looked up, an expression (functional built-in) is computed from the binding
+                    lhs = resolve(builtin.argument, binding)
+                    rhs = resolve(builtin.result, binding)
+                    if lhs is None or rhs is None:
+                        # only an expression can come out empty (an argument that is not a number): no match
+                        assert isinstance(builtin.argument, Expression) or isinstance(
+                            builtin.result, Expression
+                        ), "built-in %s has an unbound variable" % builtin
+                        continue
                     if builtin.func(lhs, rhs):
                         if debug:
                             print("\t%s + %s => True" % (binding, builtin))

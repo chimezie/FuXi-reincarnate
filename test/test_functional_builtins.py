@@ -4,7 +4,7 @@ FuXi used to evaluate only comparison built-ins (``math:lessThan`` and friends);
 that used ``(?a ?b) math:sum ?c`` derived nothing, silently. These tests state the
 behaviour that should hold: the list-subject functional built-ins compute a value that
 the rule's comparison filters (or an equality with a body variable) can use, inside
-forward chaining. Windows over integer day numbers (hhra D105) are the motivating case.
+forward chaining. Windows over integer day numbers are the motivating case.
 Fixtures are synthetic.
 
 Run: ``.venv/bin/python -m pytest test/test_functional_builtins.py -q``

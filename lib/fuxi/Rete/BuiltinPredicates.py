@@ -7,6 +7,7 @@ See: http://www.w3.org/2000/10/swap/doc/CwmBuiltins
 import operator
 import unittest
 from dataclasses import dataclass
+from datetime import date, timedelta
 from decimal import Decimal
 from functools import reduce, partial, wraps
 from io import StringIO
@@ -22,6 +23,8 @@ STRING_NS = Namespace("http://www.w3.org/2000/10/swap/string#")
 LOG_NS = Namespace("http://www.w3.org/2000/10/swap/log#")
 MATH_NS = Namespace("http://www.w3.org/2000/10/swap/math#")
 EULER_NS = Namespace("http://eulersharp.sourceforge.net/2003/03swap/owl-rules#")
+# FuXi's own: swap/cwm has no built-in that adds days to a date
+DATE_NS = Namespace("http://metacognition.info/ontologies/DateBuiltins#")
 
 
 def LogNotEqualTo(subject, object_):
@@ -102,7 +105,11 @@ class Expression(Identifier):
         )
 
     def evaluate(self, binding):
-        """The Literal this expression denotes under ``binding``, or None when an argument is unbound or not numeric."""
+        """The Literal this expression denotes under ``binding``, or None when an argument is unbound or unusable."""
+        if self.function in DATE_FUNCTIONS:
+            return DATE_FUNCTIONS[self.function](
+                *(resolve(arg, binding) for arg in self.args)
+            )
         values = []
         for arg in self.args:
             value = resolve(arg, binding)
@@ -143,6 +150,30 @@ def term_variables(term):
     return []
 
 
+def _add_days(day, count):
+    """
+    The calendar date ``count`` days after ``day`` (before it when ``count`` is negative), with the datatype of ``day``.
+
+    day: a Literal whose text is an ISO 8601 date, ``YYYY-MM-DD``; a plain string and an ``xsd:date`` both work.
+    count: an integer Literal.
+
+    Returns None, so the rule simply does not apply, when either is anything else or the result is out of range.
+    """
+    if not isinstance(day, Literal) or not isinstance(count, Literal):
+        return None
+    days = count.toPython()
+    if not isinstance(days, int) or isinstance(days, bool):
+        return None
+    try:
+        start = date.fromisoformat(str(day))
+        if start.isoformat() != str(day):  # another ISO form, such as 20260105
+            return None
+        result = start + timedelta(days=days)
+    except (ValueError, OverflowError):
+        return None
+    return Literal(result.isoformat(), datatype=day.datatype)
+
+
 def _fold(op):
     return lambda values: reduce(op, values)
 
@@ -164,6 +195,8 @@ FUNCTIONS = {
     MATH_NS.integerQuotient: lambda values: int(values[0] // values[1]),
     MATH_NS.remainder: lambda values: values[0] % values[1],
 }
+# Functional built-ins over dates. They take Literals, not numbers, and return a Literal or None.
+DATE_FUNCTIONS = {DATE_NS.addDays: _add_days}
 # The number of arguments each takes: None is any number of at least two.
 FUNCTION_ARITY = {
     MATH_NS.sum: None,
@@ -172,6 +205,7 @@ FUNCTION_ARITY = {
     MATH_NS.quotient: 2,
     MATH_NS.integerQuotient: 2,
     MATH_NS.remainder: 2,
+    DATE_NS.addDays: 2,
 }
 
 
@@ -201,7 +235,10 @@ STRING = FilterKind(
         True
     ),  # any Literal: cwm's string: built-ins work on the lexical form
     value=str,  # Literal("abc") -> 'abc', so the predicate compares Python strings
-    deferred=(Variable,),
+    deferred=(
+        Variable,
+        Expression,
+    ),  # date:addDays gives a date, which the string: built-ins compare
 )
 
 

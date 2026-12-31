@@ -24,7 +24,8 @@ from rdflib.term import Identifier
 from .BuiltinPredicates import (
     FILTERS,
     FUNCTION_ARITY,
-    FUNCTIONS,
+    DATE_FUNCTIONS,
+    DATE_NS,
     MATH_NS,
     Expression,
     FunctionalBuiltinError,
@@ -384,7 +385,8 @@ BuiltIn used out of order
         FuXi evaluates built-ins as filters over a variable binding. A functional built-in therefore does not become a
         join node of its own: where its result is only compared (``?c math:lessThan 6``), the expression takes the
         place of ``?c`` inside that filter. Where the result is also bound by a body pattern, or is a constant, the
-        built-in becomes an equality filter (``math:equalTo``) on the expression. A result used in the rule head, or
+        built-in becomes an equality filter on the expression: ``math:equalTo``, or for a date
+        ``string:equalIgnoringCase``, which compares the text. A result used in the rule head, or
         never used, is refused with FunctionalBuiltinError because neither can be evaluated here.
         """
         inline_only = {}  # formula id -> {result variable: Expression} for results that were only inlined
@@ -400,7 +402,7 @@ BuiltIn used out of order
             }  # we are dealing with the rule body/antecedent
             for item in items:
                 predicate_name = item[1] if isinstance(item, tuple) else None
-                if isinstance(item, tuple) and predicate_name in FUNCTIONS:
+                if isinstance(item, tuple) and predicate_name in FUNCTION_ARITY:
                     if item[0] in self._lists:
                         s, p, o = item
                         args = list(self._lists[s])
@@ -429,7 +431,7 @@ BuiltIn used out of order
                         and any(
                             [
                                 ns in predicate_name and predicate_name != LOG.implies
-                                for ns in [STRING_NS, MATH_NS, LOG]
+                                for ns in [STRING_NS, MATH_NS, LOG, DATE_NS]
                             ]
                         )
                     ):
@@ -476,18 +478,23 @@ BuiltIn used out of order
                             setattr(item, side, expr_of(term))
                     item.variables = item._mentioned_variables()
                 body.append(item)
-            equal_to = self.filters[MATH_NS.equalTo]
+
+            def equality(expr, other):
+                name = (
+                    STRING_NS.equalIgnoringCase
+                    if expr.function in DATE_FUNCTIONS
+                    else MATH_NS.equalTo
+                )
+                return N3Builtin(name, self.filters[name](expr, other), expr, other)
+
             for var in (
                 set(defs) - inlined
             ):  # also bound by a pattern: test equality with the expression
-                expr = expr_of(var)
-                body.append(N3Builtin(MATH_NS.equalTo, equal_to(expr, var), expr, var))
+                body.append(equality(expr_of(var), var))
             for function, args, result in others:
                 expr = Expression(function, [expr_of(a) for a in args])
                 other = expr_of(result)
-                body.append(
-                    N3Builtin(MATH_NS.equalTo, equal_to(expr, other), expr, other)
-                )
+                body.append(equality(expr, other))
 
             # Leave out variables that appear in the head of a rule with this body.
             unused = (inlined - used - reached) - {

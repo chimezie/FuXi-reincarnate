@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 ## [Unreleased]
 
 ### Added
+- `date:addDays` (`http://metacognition.info/ontologies/DateBuiltins#`), calendar arithmetic to the day in rule bodies: `(?day -5) date:addDays ?other`. The count is an integer and may be negative. Dates are read by their text, `YYYY-MM-DD`, so plain strings and `xsd:date` literals both work, and the `string:` comparisons (`?done string:notLessThan ?other`), which now accept a computed value, put them in calendar order. An argument that is not such a date derives nothing. Tests: `test/test_date_builtin.py`.
 - Functional math built-ins in rule bodies for forward chaining: `math:sum`, `math:difference`, `math:product`, `math:quotient`, `math:integerQuotient`, `math:remainder`, written with a list subject, `(?a ?b) math:sum ?c`. The result may be compared (`?c math:lessThan 6`), tested for equality with a body variable or a constant, or nested in another function. A result used in the rule head, or never used, is refused with `FunctionalBuiltinError`. Not supported in backward chaining beyond what the comparison built-ins already do. Decimal literals are accepted by the comparison built-ins. Tests: `test/test_functional_builtins.py`.
 ### Changed
 ### Deprecated

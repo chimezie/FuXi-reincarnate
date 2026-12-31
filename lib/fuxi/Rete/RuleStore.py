@@ -23,11 +23,11 @@ from rdflib.term import Identifier
 
 from .BuiltinPredicates import (
     FILTERS,
-    FUNCTION_ARITY,
-    DATE_FUNCTIONS,
+    FUNCTIONS,
     DATE_NS,
     MATH_NS,
     Expression,
+    Function,
     FunctionalBuiltinError,
     term_variables,
     STRING_NS,
@@ -74,6 +74,12 @@ class N3Builtin(object):
 
     def is_second_order(self) -> bool:
         return False
+
+    def is_computed(self) -> bool:
+        """Whether a side is computed (``math:sum`` ...). Such a built-in cannot become a SPARQL FILTER."""
+        return isinstance(self.argument, Expression) or isinstance(
+            self.result, Expression
+        )
 
     def _substitute(self, term, var_mapping):
         # An expression is rebuilt with the mapped variables inside it.
@@ -169,7 +175,7 @@ def setup_rule_store(
     | bytes
     | pathlib.PurePath
     | None = None,
-    additional_builtins: Mapping[Identifier, Callable] = None,
+    additional_builtins: Mapping[Identifier, Callable | Function] = None,
     make_network: bool = False,
 ):
     """
@@ -181,7 +187,7 @@ def setup_rule_store(
 
     :param n3_stream: N3 source to parse (path, URL, or file-like).
     :param additional_builtins: Optional mapping of builtin predicates to
-        Python callables.
+        comparisons or functions; see ``horn_from_n3``.
     :param make_network: If True, also create and return a ReteNetwork with
         an empty inferred-facts graph.
     :return: ``(rule_store, rule_graph)`` or
@@ -351,10 +357,14 @@ BuiltIn used out of order
         self.ns_mgr = {
             "skolem": URIRef("http://code.google.com/p/python-dlp/wiki/SkolemTerm#")
         }
-        self.filters = {}
-        self.filters.update(FILTERS)
-        if additional_builtins:
-            self.filters.update(additional_builtins)
+        self.filters = dict(FILTERS)  # built-ins that compare two terms
+        self.functions = dict(FUNCTIONS)  # built-ins that compute a value
+        for uri, builtin in (additional_builtins or {}).items():
+            # A built-in is one or the other, also where a custom one replaces one of FuXi's
+            self.filters.pop(uri, None)
+            self.functions.pop(uri, None)
+            table = self.functions if isinstance(builtin, Function) else self.filters
+            table[uri] = builtin
 
     def namespace(self, prefix):
         return self.ns_mgr.get(prefix)
@@ -385,9 +395,9 @@ BuiltIn used out of order
         FuXi evaluates built-ins as filters over a variable binding. A functional built-in therefore does not become a
         join node of its own: where its result is only compared (``?c math:lessThan 6``), the expression takes the
         place of ``?c`` inside that filter. Where the result is also bound by a body pattern, or is a constant, the
-        built-in becomes an equality filter on the expression: ``math:equalTo``, or for a date
-        ``string:equalIgnoringCase``, which compares the text. A result used in the rule head, or
-        never used, is refused with FunctionalBuiltinError because neither can be evaluated here.
+        built-in becomes an equality filter on the expression, using the comparison that its ``Function`` names
+        (``equal_to``). A result used in the rule head, or never used, is refused with FunctionalBuiltinError
+        because neither can be evaluated here.
         """
         inline_only = {}  # formula id -> {result variable: Expression} for results that were only inlined
         for formula in list(self.formulae.values()):
@@ -402,11 +412,11 @@ BuiltIn used out of order
             }  # we are dealing with the rule body/antecedent
             for item in items:
                 predicate_name = item[1] if isinstance(item, tuple) else None
-                if isinstance(item, tuple) and predicate_name in FUNCTION_ARITY:
+                if isinstance(item, tuple) and predicate_name in self.functions:
                     if item[0] in self._lists:
                         s, p, o = item
                         args = list(self._lists[s])
-                        arity = FUNCTION_ARITY[p]
+                        arity = self.functions[p].arity
                         if (arity is None and len(args) < 2) or (
                             arity and len(args) != arity
                         ):
@@ -455,7 +465,9 @@ BuiltIn used out of order
                         term
                     )  # nested results count as used when the outer one is
                     return Expression(
-                        function, [expr_of(a, seen + (term,)) for a in args]
+                        function,
+                        [expr_of(a, seen + (term,)) for a in args],
+                        self.functions[function],
                     )
                 return term
 
@@ -480,11 +492,7 @@ BuiltIn used out of order
                 body.append(item)
 
             def equality(expr, other):
-                name = (
-                    STRING_NS.equalIgnoringCase
-                    if expr.function in DATE_FUNCTIONS
-                    else MATH_NS.equalTo
-                )
+                name = expr.definition.equal_to
                 return N3Builtin(name, self.filters[name](expr, other), expr, other)
 
             for var in (
@@ -492,7 +500,9 @@ BuiltIn used out of order
             ):  # also bound by a pattern: test equality with the expression
                 body.append(equality(expr_of(var), var))
             for function, args, result in others:
-                expr = Expression(function, [expr_of(a) for a in args])
+                expr = Expression(
+                    function, [expr_of(a) for a in args], self.functions[function]
+                )
                 other = expr_of(result)
                 body.append(equality(expr, other))
 

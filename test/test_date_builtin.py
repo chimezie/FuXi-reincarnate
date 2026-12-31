@@ -10,6 +10,10 @@ Run: ``.venv/bin/python -m pytest test/test_date_builtin.py -q``
 
 from __future__ import annotations
 
+from datetime import date
+
+from hypothesis import given
+from hypothesis import strategies as st
 import pytest
 from rdflib import XSD, Literal
 
@@ -54,6 +58,19 @@ def test_adds_and_subtracts_calendar_days(day, count, expected):
 )
 def test_an_unusable_argument_has_no_value(day, count):
     assert add_days(Literal(day), Literal(count)) is None
+
+
+@given(st.dates(), st.integers(-4_000_000, 4_000_000))
+def test_the_same_number_of_days_back_is_the_first_date(day, count):
+    """True for every date and count, unless the first step leaves the calendar (years 1 to 9999)."""
+    start = Literal(day.isoformat(), datatype=XSD.date)
+    other = add_days(start, Literal(count))
+    if other is None:
+        assert (
+            not date.min.toordinal() <= day.toordinal() + count <= date.max.toordinal()
+        )
+    else:
+        assert add_days(other, Literal(-count)) == start
 
 
 @pytest.mark.parametrize("datatype", ["", "^^xsd:date"])

@@ -357,6 +357,7 @@ def invoke_rule(
                 return (
                     isinstance(literal, N3Builtin)
                     and literal.uri in fact_graph.template_map
+                    and not literal.is_computed()
                 )
 
         def sparql_resolvable_no_templates(literal):

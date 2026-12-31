@@ -26,6 +26,7 @@ from fuxi.Horn.PositiveConditions import (
 if TYPE_CHECKING:
     from typing import Iterator, Mapping
     from fuxi.Horn.PositiveConditions import Condition
+    from fuxi.Rete.BuiltinPredicates import Function
 
 from fuxi.Horn import (
     DATALOG_SAFETY_NONE,
@@ -55,7 +56,7 @@ def network_from_n3(n3_source, additional_builtins=None):
 
     :param n3_source: A conjunctive graph or dataset containing N3 rules.
     :param additional_builtins: Optional mapping of builtin predicates to
-        Python callables.
+        comparisons or functions; see ``horn_from_n3``.
     :return: A :class:`~fuxi.Rete.Network.ReteNetwork` instance.
     """
     from fuxi.Rete.RuleStore import setup_rule_store
@@ -117,14 +118,19 @@ def horn_from_n3(
     | bytes
     | pathlib.PurePath
     | Dataset,
-    additional_builtins: Mapping[Identifier, Callable] = None,
+    additional_builtins: Mapping[Identifier, Callable | Function] = None,
 ) -> Ruleset:
     """
     Load a Ruleset from an N3 document or dataset.
 
     :param n3_source: Path, URL, or RDF dataset/graph with N3 rules.
-    :param additional_builtins: Optional mapping of builtin predicates to
-        Python callables.
+    :param additional_builtins: Optional mapping of builtin predicate URIs to
+        custom built-ins. A comparison is a factory, ``factory(subject, object)``,
+        that returns the test to run on two bound terms; ``math_filter`` and
+        ``string_filter`` in ``fuxi.Rete.BuiltinPredicates`` make one from a
+        plain Python predicate. A built-in that computes a value is a
+        ``Function`` from the same module. The rules carry these definitions,
+        so they are given here once, for forward and backward chaining.
     :return: A :class:`Ruleset` instance.
     """
     from fuxi.Rete.RuleStore import setup_rule_store, N3RuleStore

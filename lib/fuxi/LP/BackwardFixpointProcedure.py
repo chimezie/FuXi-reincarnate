@@ -49,7 +49,7 @@ from frozendict import frozendict
 from fuxi.Rete.Magic import AdornedRule, AdornedUniTerm, is_hybrid_predicate
 from fuxi.Rete.Util import generate_token_set
 from fuxi.Horn.HornRules import Clause
-from fuxi.Rete.RuleStore import N3Builtin, FILTERS
+from fuxi.Rete.RuleStore import N3Builtin
 
 from fuxi.Horn.PositiveConditions import And, update_ns_managers
 from fuxi.Horn.PositiveConditions import Uniterm
@@ -1018,7 +1018,7 @@ class BackwardFixpointProcedure(object):
                 if (
                     not self.push_down_mdbq
                     or (
-                        (body_pred_symbol in FILTERS and len(conj) <= 1)
+                        (isinstance(body_literal, N3Builtin) and len(conj) <= 1)
                         or (
                             body_pred_symbol in self.derived_predicates
                             or is_hybrid_predicate(body_literal, self.hybrid_predicates)
@@ -1038,9 +1038,9 @@ class BackwardFixpointProcedure(object):
                     )
                     self.bfp_lookup[("c", idx + 1, body_idx + 1)] = new_rule
                     rules.add(new_rule)
-                elif body_pred_symbol in FILTERS and len(conj) > 2:
+                elif isinstance(body_literal, N3Builtin) and len(conj) > 2:
                     raise NotImplementedError(repr(rule))
-                if body_pred_symbol not in FILTERS:
+                if not isinstance(body_literal, N3Builtin):
                     # query_Literal(x0, ..., xj) :- evaluate(ruleNo, j, X)
                     # OpenQuery(query_Literal)
                     new_rule = self.make_adorned_rule(

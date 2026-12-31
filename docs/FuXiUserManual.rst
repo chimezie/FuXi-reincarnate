@@ -223,17 +223,14 @@ to programmatically build a RETE-UL network, a developer would write:
 
 First, a rule store, a rule graph, and a RETE-UL decision network are
 built using the **SetupRuleStore** method. The additionalBuiltins
-argument can be used to pass in an (optional) dictionary for
-user-specified built-ins. For a list of 'standard' CWM builtins, see:
-`CWM Builtins <http://www.w3.org/2000/10/swap/doc/CwmBuiltins>`_. Note,
-the RETE-UL implementation doesn't support denoting (or calculating)
-built-ins. It only supports built-in predicates that compare existing
-values. So, for example math:product is not supported, but math:lessThan
-is. The additionalBuiltins keyword argument expects a dictionary where
-the key is an RDFLib URIRef instance (the URI of the built-in predicate)
-and the value is a Python callable which should take two arguments as
-input and return a boolean value that corresponds to the expected
-semantics for the custom built-in predicate.
+argument can be used to pass in an (optional) dictionary of custom
+built-ins; see :ref:`custom-builtins`. For a list of 'standard' CWM
+built-ins, see:
+`CWM Builtins <http://www.w3.org/2000/10/swap/doc/CwmBuiltins>`_. FuXi
+supports the built-ins that compare two values, such as math:lessThan,
+and the functional ones that compute a number from a list, such as
+math:product. The result of a functional built-in can be compared or
+tested for equality in the body of the rule, but not used in its head.
 
 Then, a graph is created where the inferred RDF statements will be
 stored (the entailed graph) and attached to the network. If a closure
@@ -271,6 +268,59 @@ Here, *someRDFGraph* is an RDFLib Graph instance that contains the RDF
 facts to pass into the network. At this point, *network.inferredFacts*
 should consist of the RDF statements that can be inferred from the given
 ruleset and initial RDF facts.
+
+.. _custom-builtins:
+
+Defining Your Own Built-ins
+---------------------------
+
+A library can add built-ins without changing FuXi. Give **horn_from_n3** a
+dictionary from the URI of each built-in to its definition:
+
+::
+
+    from io import StringIO
+
+    from rdflib import Literal, Namespace
+    from fuxi.Horn.HornRules import horn_from_n3
+    from fuxi.Rete.BuiltinPredicates import Function, math_filter
+
+    MY = Namespace("http://example.org/builtins#")
+
+    @math_filter
+    def divisible_by(a, b):
+        return a % b == 0
+
+    def plus(a, b):
+        return Literal(a.toPython() + b.toPython())
+
+    rules = horn_from_n3(StringIO("""
+        @prefix ex: <http://example.org/> .
+        @prefix my: <http://example.org/builtins#> .
+        { ?x ex:age ?n . (?n 1) my:plus ?s . ?s my:divisibleBy 3 } => { ?x a ex:Hit } .
+    """), additional_builtins={
+        MY.divisibleBy: divisible_by,
+        MY.plus: Function(plus, arity=2),
+    })
+
+The rules carry the definitions with them, so they work in forward and in
+backward chaining, and nothing else needs the dictionary. There are two kinds
+of built-in:
+
+-  A *comparison* tests two terms. The decorator **math_filter** makes one from
+   a function over two Python numbers, and **string_filter** from a function
+   over the text of two literals. For other terms, write a factory: a function
+   that takes the subject and object as they stand in the rule, and returns the
+   function that tests two bound terms.
+-  A **Function** computes a value from a list of arguments. The Python function
+   receives one RDF term for each argument, and returns an RDF term, or ``None``
+   if the rule should not apply. ``arity`` is the number of arguments; leave it
+   out to accept two or more. Where the rule also binds the result, FuXi tests
+   the two for equality with ``log:equalTo``, for which ``1`` and ``1.0``
+   differ. To compare them as numbers, pass ``equal_to=MATH_NS.equalTo``.
+
+An entry with the URI of one of FuXi's own built-ins replaces it in the rules
+that are loaded with it.
 
 fuxi.Rete.Magic
 --------------------------------------
@@ -714,8 +764,8 @@ documents also have facts to accumulate (otherwise only the horn-like N3
 rules - N3-Datalog - are extracted)
 
 The **--builtins** option points to a Python module (as a filesystem
-path) with a ADDITIONAL\_FILTERS dictionary from URIRefs to Python
-callables. This is the extension point for developer-specified builtins.
+path) with an ADDITIONAL\_FILTERS dictionary of custom built-ins, as
+described in :ref:`custom-builtins`.
 
 The **--output** option determines (depending on the usage mode) what
 kind of output format to use. For modes where we want to serialize the

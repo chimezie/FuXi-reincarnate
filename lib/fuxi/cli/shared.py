@@ -92,6 +92,13 @@ def _format_timing(seconds: float) -> str:
     return f"{seconds * 1000} milli seconds"
 
 
+def load_builtins(options: argparse.Namespace) -> dict | None:
+    """The built-ins that the module given with ``--builtins`` defines, or None without that option."""
+    if not options.builtins:
+        return None
+    return _load_builtin_module(options.builtins).ADDITIONAL_FILTERS
+
+
 def _load_builtin_module(path: str):
     spec = importlib.util.spec_from_file_location("builtins", path)
     if spec is None or spec.loader is None:
@@ -154,7 +161,7 @@ def add_common_arguments(parser: argparse.ArgumentParser) -> None:
         "--builtins",
         default=None,
         metavar="PATH",
-        help="Python module with ADDITIONAL_FILTERS for builtin implementations",
+        help="Python module with ADDITIONAL_FILTERS, a dictionary of custom comparisons and functions",
     )
     parser.add_argument(
         "--safety",
@@ -359,16 +366,13 @@ def build_program(
     namespace_manager: NamespaceManager,
 ) -> tuple[Ruleset, Graph, ReteNetwork]:
     rule_set = Ruleset()
+    additional_builtins = load_builtins(options)
 
     for file_n in options.rules:
         if options.rule_facts and not options.sparql_endpoint:
             fact_graph.parse(file_n, format="n3")
             logger.info("Parsing RDF facts from %s", file_n)
-        if options.builtins:
-            user_funcs = _load_builtin_module(options.builtins)
-            rs = horn_from_n3(file_n, additional_builtins=user_funcs.ADDITIONAL_FILTERS)
-        else:
-            rs = horn_from_n3(file_n)
+        rs = horn_from_n3(file_n, additional_builtins=additional_builtins)
         ns_binds.update(rs.ns_mapping)
         rule_set.formulae.extend(rs)
 
@@ -383,14 +387,9 @@ def build_program(
     closure_delta_graph.namespace_manager = namespace_manager
     fact_graph.namespace_manager = namespace_manager
 
-    if options.builtins:
-        user_funcs = _load_builtin_module(options.builtins)
-        rule_store, rule_graph, network = setup_rule_store(
-            additional_builtins=user_funcs.ADDITIONAL_FILTERS,
-            make_network=True,
-        )
-    else:
-        rule_store, rule_graph, network = setup_rule_store(make_network=True)
+    rule_store, rule_graph, network = setup_rule_store(
+        additional_builtins=additional_builtins, make_network=True
+    )
 
     network.inferred_facts = closure_delta_graph
     network.ns_map = ns_binds

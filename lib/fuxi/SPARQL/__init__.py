@@ -321,6 +321,7 @@ def edb_query_from_body_iterator(
             return (
                 isinstance(literal, N3Builtin)
                 and literal.uri in fact_graph.template_map
+                and not literal.is_computed()
             )
 
     def sparql_resolvable_no_templates(literal):

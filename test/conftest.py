@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import re
 
+from hypothesis import settings
 import pytest
 from rdflib import Graph, Namespace
 from rdflib.term import Identifier
@@ -9,6 +10,11 @@ from fuxi.Horn.HornRules import horn_from_n3
 from fuxi.Rete.Proof import generate_proof
 from fuxi.Rete.RuleStore import setup_rule_store
 from fuxi.types import Triple
+
+# Property-based tests. pyproject.toml selects "fuxi", which tests the same examples on
+# every run. For a longer, random search: pytest --hypothesis-profile=fuxi-thorough
+settings.register_profile("fuxi", max_examples=50, derandomize=True, deadline=None)
+settings.register_profile("fuxi-thorough", max_examples=1000, deadline=None)
 
 
 @dataclass(frozen=True)

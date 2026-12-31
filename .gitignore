@@ -13,6 +13,10 @@ FuXi.sublime-*
 *__pycache__
 test/coverage*
 docs/_build*
+.hypothesis/
+
+# Local debugging aids (see "Debugging Failing Tests" in AGENTS.md)
+/test/debug_cues/
 
 # Embedded standalone repo (managed via chimezie/semantic-web-reasoner-skill)
 /semantic-web-reasoner-skill/

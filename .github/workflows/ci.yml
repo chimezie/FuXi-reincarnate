@@ -38,9 +38,10 @@ jobs:
           python-version: "3.13"
       - name: Install dependencies
         run: uv sync --extra dev
+      - name: Install Graphviz
+        # The tests that draw networks and proofs run its "dot" command
+        run: sudo apt-get update && sudo apt-get install -y graphviz
       - name: Pytest
-        # Tests are being migrated; not all are fully converted yet
-        continue-on-error: true
         run: uv run pytest test
 
   docs:

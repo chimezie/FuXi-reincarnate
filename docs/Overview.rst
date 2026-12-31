@@ -222,9 +222,10 @@ section <quickstart-sparql-entailment>` in :doc:`Quickstart`.
 Builtin Infrastructure
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-There is a dual framework for handling managing user-defined built-in
+There is a dual framework for managing user-defined built-in
 predicates. They can be implemented as Python functions that are the
-values of a mapping from URI references of he builtin predicates. These
+values of a mapping from the URI references of the built-in predicates
+(see :ref:`custom-builtins`). These
 are then used during forward chained evaluation via the RETE-UL network
 or during backward chaining. In the latter case, the functions are
 invoked the same as they would during forward chaining (one at a time)

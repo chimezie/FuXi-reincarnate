@@ -15,6 +15,7 @@ from fuxi.cli.shared import (
     OutputFormat,
     _format_timing,
     _ground_goal,
+    load_builtins,
 )
 from fuxi.Horn.HornRules import Ruleset, horn_from_n3
 from fuxi.Syntax.InfixOWL import (
@@ -225,7 +226,7 @@ def _render_rdf(
     rule_set: Ruleset | None = None,
 ) -> None:
     for file_n in options.filter:
-        for rule in horn_from_n3(file_n):
+        for rule in horn_from_n3(file_n, additional_builtins=load_builtins(options)):
             network.build_filter_network_from_clause(rule)
 
     if options.negation and network.neg_rules and options.method in ["naive"]:

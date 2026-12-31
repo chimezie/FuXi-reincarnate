@@ -278,6 +278,9 @@ class ReteNetwork:
         self.terminal_nodes = set()
         self.instantiations = {}
         self.rule_store = rule_store
+        # The function that each rule's built-in carries, by the triple (argument, uri, result) that stands for it.
+        # A custom built-in is therefore known here even if only the rule set was given its definition.
+        self.builtin_functions = {}
         self.justifications = {}
         self.discharged_bindings = {}
         if not dont_finalize:
@@ -348,9 +351,9 @@ class ReteNetwork:
                     term.to_rdf_tuple()
                 )
         for builtin in builtins:
-            self.rule_store.formulae.setdefault(lhs, Formula(lhs)).append(
-                builtin.to_rdf_tuple()
-            )
+            pattern = builtin.to_rdf_tuple()
+            self.builtin_functions[pattern] = builtin.func
+            self.rule_store.formulae.setdefault(lhs, Formula(lhs)).append(pattern)
         non_empty_head = False
         for term in rule.formula.head:
             non_empty_head = True
@@ -390,9 +393,9 @@ class ReteNetwork:
                     term.to_rdf_tuple()
                 )
         for builtin in builtins:
-            self.rule_store.formulae.setdefault(lhs, Formula(lhs)).append(
-                builtin.to_rdf_tuple()
-            )
+            pattern = builtin.to_rdf_tuple()
+            self.builtin_functions[pattern] = builtin.func
+            self.rule_store.formulae.setdefault(lhs, Formula(lhs)).append(pattern)
         non_empty_head = False
         for term in rule.formula.head:
             non_empty_head = True
@@ -561,7 +564,9 @@ class ReteNetwork:
             print(ttl, file=stream)
 
     def parse_n3_logic(self, src):
-        store = N3RuleStore(additional_builtins=self.rule_store.filters)
+        store = N3RuleStore(
+            additional_builtins=self.rule_store.filters | self.rule_store.functions
+        )
         Graph(store).parse(src, format="n3")
         store._finalize()
         assert len(store.rules), "There are no rules passed in."
@@ -833,11 +838,13 @@ class ReteNetwork:
         self.alpha_pattern_hash[node.alpha_network_hash()].setdefault(
             node.alpha_network_hash(ground_term_hash=True), []
         ).append(node)
-        if not isinstance(node, BuiltInAlphaNode) and node.builtin:
+        if not isinstance(node, BuiltInAlphaNode):
             s, p, o = current_pattern
-            node = BuiltInAlphaNode(
-                N3Builtin(p, self.rule_store.filters[p](s, o), s, o)
-            )
+            func = self.builtin_functions.get(current_pattern)
+            if func is None and node.builtin:
+                func = self.rule_store.filters[p](s, o)
+            if func is not None:
+                node = BuiltInAlphaNode(N3Builtin(p, func, s, o))
         return node
 
     def _reset_instantiation_stats(self):

@@ -7,6 +7,7 @@ See: http://www.w3.org/2000/10/swap/doc/CwmBuiltins
 import operator
 import unittest
 from dataclasses import dataclass
+from datetime import date, timedelta
 from decimal import Decimal
 from functools import reduce, partial, wraps
 from io import StringIO
@@ -22,6 +23,8 @@ STRING_NS = Namespace("http://www.w3.org/2000/10/swap/string#")
 LOG_NS = Namespace("http://www.w3.org/2000/10/swap/log#")
 MATH_NS = Namespace("http://www.w3.org/2000/10/swap/math#")
 EULER_NS = Namespace("http://eulersharp.sourceforge.net/2003/03swap/owl-rules#")
+# FuXi's own: swap/cwm has no built-in that adds days to a date
+DATE_NS = Namespace("http://metacognition.info/ontologies/DateBuiltins#")
 
 
 def LogNotEqualTo(subject, object_):
@@ -57,13 +60,18 @@ class Expression(Identifier):
     filter runs. It is an rdflib ``Identifier`` (a ``str``) so the places that hash, sort or print rule terms still work.
     """
 
-    def __new__(cls, function, args):
+    def __new__(cls, function, args, definition=None):
         text = "%s(%s)" % (function, ", ".join(str(a) for a in args))
         return super().__new__(cls, text)
 
-    def __init__(self, function, args):
+    def __init__(self, function, args, definition=None):
         self.function = function  # the built-in's predicate URI, e.g. math:sum
         self.args = tuple(args)
+        # The `Function` that computes the value. A rule carries it, so nothing has to look a custom one up again.
+        self.definition = FUNCTIONS[function] if definition is None else definition
+
+    def __getnewargs__(self):  # copying needs the arguments of __new__
+        return self.function, self.args, self.definition
 
     @property
     def arguments(self):
@@ -99,30 +107,20 @@ class Expression(Identifier):
                 else arg
                 for arg in self.args
             ],
+            self.definition,
         )
 
     def evaluate(self, binding):
-        """The Literal this expression denotes under ``binding``, or None when an argument is unbound or not numeric."""
-        values = []
-        for arg in self.args:
-            value = resolve(arg, binding)
-            if not isinstance(value, Literal) or isinstance(value.toPython(), bool):
-                return None
-            number = value.toPython()
-            if not isinstance(number, (int, float, Decimal)):
-                return None
-            values.append(number)
-        if any(
-            isinstance(v, float) for v in values
-        ):  # Decimal and float do not mix in Python arithmetic
-            values = [float(v) for v in values]
-        try:
-            return Literal(FUNCTIONS[self.function](values))
-        except (
-            ArithmeticError,
-            ValueError,
-        ):  # e.g. division by zero: the rule simply does not apply
+        """The RDF term this expression denotes under ``binding``, or None when an argument is unbound or unusable."""
+        values = [resolve(arg, binding) for arg in self.args]
+        if any(value is None for value in values):
             return None
+        result = self.definition.compute(*values)
+        if result is not None and not isinstance(result, Identifier):
+            raise TypeError(
+                f"{self.function} must return an RDF term or None, not {type(result).__name__}"
+            )
+        return result
 
 
 def resolve(term, binding):
@@ -143,6 +141,77 @@ def term_variables(term):
     return []
 
 
+def _add_days(day, count):
+    """
+    The calendar date ``count`` days after ``day`` (before it when ``count`` is negative), with the datatype of ``day``.
+
+    day: a Literal whose text is an ISO 8601 date, ``YYYY-MM-DD``; a plain string and an ``xsd:date`` both work.
+    count: an integer Literal.
+
+    Returns None, so the rule simply does not apply, when either is anything else or the result is out of range.
+    """
+    if not isinstance(day, Literal) or not isinstance(count, Literal):
+        return None
+    days = count.toPython()
+    if not isinstance(days, int) or isinstance(days, bool):
+        return None
+    try:
+        start = date.fromisoformat(str(day))
+        if start.isoformat() != str(day):  # another ISO form, such as 20260105
+            return None
+        result = start + timedelta(days=days)
+    except (ValueError, OverflowError):
+        return None
+    return Literal(result.isoformat(), datatype=day.datatype)
+
+
+@dataclass(frozen=True)
+class Function:
+    """
+    A functional built-in: one that computes a value from a list of arguments, as in ``(?a ?b) math:sum ?c``.
+
+    To add one, map its predicate URI to a ``Function`` in the ``additional_builtins`` argument of ``horn_from_n3``.
+
+    compute: called with one RDF term for each argument. Returns an RDF term, or None if the rule should not apply.
+    arity: the number of arguments, or None for any number of at least two.
+    equal_to: the comparison built-in to use where the rule also binds the result, or gives it as a constant. The
+        default, ``log:equalTo``, needs the very same RDF term, so ``1`` and ``1.0`` differ.
+    """
+
+    compute: Callable[..., Identifier | None]
+    arity: int | None = None
+    equal_to: URIRef = LOG_NS.equalTo
+
+
+def _numeric(op):
+    """Turn `op`, which takes a list of Python numbers, into the `compute` of a `Function` over numeric Literals."""
+
+    def compute(*terms):
+        values = [t.toPython() if isinstance(t, Literal) else None for t in terms]
+        if any(
+            isinstance(v, bool) or not isinstance(v, (int, float, Decimal))
+            for v in values
+        ):
+            return None
+        if any(
+            isinstance(v, float) for v in values
+        ):  # Decimal and float do not mix in Python arithmetic
+            values = [float(v) for v in values]
+        try:
+            return Literal(op(values))
+        except (
+            ArithmeticError,
+            ValueError,
+        ):  # e.g. division by zero: the rule simply does not apply
+            return None
+
+    return compute
+
+
+def _math_function(op, arity=None):
+    return Function(_numeric(op), arity, equal_to=MATH_NS.equalTo)
+
+
 def _fold(op):
     return lambda values: reduce(op, values)
 
@@ -154,24 +223,19 @@ def _quotient(values):
     return a / b
 
 
-# Functional built-ins: the argument list (a list-valued subject in N3) is folded to one number. The name of each is
-# the swap/cwm one (http://www.w3.org/2000/10/swap/doc/CwmBuiltins).
+# The functional built-ins that FuXi provides. The math ones have the names that swap/cwm gives them
+# (http://www.w3.org/2000/10/swap/doc/CwmBuiltins).
 FUNCTIONS = {
-    MATH_NS.sum: _fold(operator.add),
-    MATH_NS.difference: _fold(operator.sub),
-    MATH_NS.product: _fold(operator.mul),
-    MATH_NS.quotient: _quotient,
-    MATH_NS.integerQuotient: lambda values: int(values[0] // values[1]),
-    MATH_NS.remainder: lambda values: values[0] % values[1],
-}
-# The number of arguments each takes: None is any number of at least two.
-FUNCTION_ARITY = {
-    MATH_NS.sum: None,
-    MATH_NS.difference: 2,
-    MATH_NS.product: None,
-    MATH_NS.quotient: 2,
-    MATH_NS.integerQuotient: 2,
-    MATH_NS.remainder: 2,
+    MATH_NS.sum: _math_function(_fold(operator.add)),
+    MATH_NS.difference: _math_function(_fold(operator.sub), 2),
+    MATH_NS.product: _math_function(_fold(operator.mul)),
+    MATH_NS.quotient: _math_function(_quotient, 2),
+    MATH_NS.integerQuotient: _math_function(
+        lambda values: int(values[0] // values[1]), 2
+    ),
+    MATH_NS.remainder: _math_function(lambda values: values[0] % values[1], 2),
+    # Compared by text, so that a plain string and an xsd:date can be the same day
+    DATE_NS.addDays: Function(_add_days, 2, equal_to=STRING_NS.equalIgnoringCase),
 }
 
 
@@ -201,7 +265,10 @@ STRING = FilterKind(
         True
     ),  # any Literal: cwm's string: built-ins work on the lexical form
     value=str,  # Literal("abc") -> 'abc', so the predicate compares Python strings
-    deferred=(Variable,),
+    deferred=(
+        Variable,
+        Expression,
+    ),  # date:addDays gives a date, which the string: built-ins compare
 )
 
 

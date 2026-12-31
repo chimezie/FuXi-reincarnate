@@ -28,6 +28,7 @@ dependencies = [
 dev = [
     "coverage",
     "graphviz",
+    "hypothesis",
     "mypy",
     "pytest",
     "pytest-cov",
@@ -67,6 +68,7 @@ python_files = ["test_*.py"]
 addopts = [
     "-ra",
     "--strict-markers",
+    "--hypothesis-profile=fuxi",  # defined in test/conftest.py
     "--tb=short",
 ]
 markers = [
@@ -92,6 +94,9 @@ ignore = [
     "N999",
     "N813"
 ]
+[tool.ruff.lint.pycodestyle]
+max-line-length = 120  # E501 only: the formatter still wraps code at line-length
+
 [tool.ruff.lint.per-file-ignores]
 "lib/fuxi/DLP/__init__.py" = ["N802"]
 "lib/fuxi/SPARQL/service.py" = ["N803"]

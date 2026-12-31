@@ -221,6 +221,7 @@ DATALOG_SAFETY_LOOSE  # Relaxed safety with warnings
 - **Third-party issues.** When issues in third-party tools are uncovered and the locations of their local git repositories are known:
     1. Create tests that replicate the issue.
     2. Document those tests well enough to capture the context of the issue in markup that can be used directly to create a git issue, to understand what the failing test exercises (for unfixed issues), and to know how to address it.
+- **NEVER run a git or `gh` command that changes anything** (stage, commit, push, merge, rebase, tag, or create or edit an issue or PR), on any branch or worktree, even if a plan or skill says to. Instead, draft the text and hand over the commands for the developer to run
 
 ## Writing and Documentation Language
 
@@ -272,6 +273,11 @@ DATALOG_SAFETY_LOOSE  # Relaxed safety with warnings
     - The package structure in site-packages (e.g. `ls -la /path/to/site-packages/package_name/`).
 
 ## Testing
+
+A fundamental principle testing should be the 80/20 Pareto principle: 20 percent of causes are often responsible for 80 percent of effects or outcomes.
+Assume 20 percent of test conditions cover 80 percent of failures and defects.  As a result, **the selection of test conditions are
+much more important than the volume of tests**.  5 core tests that cover the most critical parts of code is more useful than 100 that cover almost all of it.
+
 - When issues are found, create tests that replicate the issue. Document those tests well enough to capture the context of the issue in markup that can be used directly to create a git issue, to understand what the failing test exercises (for unfixed issues), and to know how to address it.
 - Keep the default run fast, cheap, and deterministic (unit tests only).
 - Tests that hit unowned code or live services (DB, HTTP, browser) are integration tests:
@@ -279,6 +285,13 @@ DATALOG_SAFETY_LOOSE  # Relaxed safety with warnings
     - Exclude them by default via `addopts = '-m "not integration"'` in `pyproject.toml`.
 - Don't mock third-party internals. Own the boundary and ship a real in-memory implementation alongside the production one.
 - Let callers inject the `httpx.AsyncClient` so tests can use `MockTransport`.
+
+### Using pytest with Hypothesis
+As an alternative to creating an overabundance of test cases for maximal coverage, consider pairing the standard `pytest` unit tests with [`hypothesis`](https://hypothesis.readthedocs.io/en/latest/tutorial/introduction.html) property-based tests for core functionality: pure functions, parsers, state machines, and data transformations.
+
+- Focus properties on invariants, round-trip consistency, idempotence, and oracle comparisons, never duplicating implementation logic inside test assertions
+- Use broad `hypothesis.strategies` (including edge cases like empty inputs, Unicode, and negative numbers). Do not artificially restrict strategies or weaken tests to make them pass
+- Keep default `max_examples` fast for local runs; configure heavier fuzzing via Hypothesis profiles in `conftest.py`.
 
 ## LLM Prompts
 
@@ -290,18 +303,25 @@ DATALOG_SAFETY_LOOSE  # Relaxed safety with warnings
 
 ## Debugging Failing Tests
 
-When a failing test is to be fixed, the developer makes the fix (unless you are given explicit permission to do so and, in which case, this debugging section would not apply). The agent diagnoses the failure, then gives the developer, in its reply, everything needed to debug it: the run configuration, the rerun loop, the breakpoints with their conditions and current values, and cues to the solution (where to change, what to test for, what the test requires). The agent does not edit library code unless asked to, and it does not give finished code for the fix.
+When a failing test is to be fixed, the developer makes the fix (unless you are given explicit permission to do so and, in which case, this debugging section would not apply). 
+The agent diagnoses the failure, then gives the developer, in its reply, everything needed to debug it: the run configuration, the rerun loop, the breakpoints with their conditions and current values, and cues to the solution (where to change, what to test for, what the test requires). The agent does not edit library code unless asked to, and it does not give finished code for the fix.
 
 Every `xfail` replicating test carries a `## Debugging` section in its docstring, after `## How to fix` and before the
 `Replicating test:` line. It lets a developer step through the failure in the PyDev debugger (PyCharm) and know when the
 fix is complete. Write it as follows.
-
-- **How to run it.** Give the pytest node ID and say whether the failure happens in the test process or in a subprocess
-  (for example a `fuxi.cli.*` command run through `subprocess`).
+- **Write for a developer who has not read the code.** Before any breakpoint, explain in full sentences what a user sees,
+  and provide sufficient background context needed to understand the line at fault. Define each library, class and term when it first appears. 
+- **Say how the test reports the failure.** Name the exception or assertion that the developer will see, and where. If
+  something catches the original error, say so, but the explanation of the exception should serve as further, informative context 
+- **Explain every value.** For each expression at a breakpoint that is relevant to the underlying issue (or its resolution) provide its current value, what it should be after fix, and what it
+  tells the developer about the defect.
+- **Keep the defect and the fix apart.** Say whether a line of code causes the problem, shows it, or is where the fix belongs.
+- **Describe the fix by its behaviour.** Say what it must achieve, where it belongs and why, without giving finished code.
+- **How to run it.** Give the pytest node ID and say whether the failure happens in the test process or in a subprocess .
     - In-process: debug the pytest configuration for that node ID, with `--runxfail` under *Additional Arguments*, so
       that the strict `xfail` marker does not hide the real failure.
     - Subprocess: either enable *Attach to subprocess automatically while debugging* (Settings → Build, Execution,
-      Deployment → Python Debugger), or give a *Module name* run configuration (`fuxi.cli.proof`, …) with the exact
+      Deployment → Python Debugger), or give a *Module name* run configuration with the exact
       parameters and the input files to create.
 - **A rerun loop** that stops when the test passes:
   `until uv run pytest '<node id>' --runxfail -q --tb=short; do read -p 'Edit, then press Enter to rerun… '; done`
@@ -317,44 +337,55 @@ fix is complete. Write it as follows.
   the test that exposes it.
 - **Verify the cues by script before writing them down.** Run the reproduction under `python -m pdb` in batch mode,
   with absolute paths in `b <path>:<line>, <condition>`, and print the documented expressions. Record the values it
-  prints, not the values you expect. Keep that check as a script in `test/debug_cues/` (one per issue, for example
-  `check_s3.py`), so the cues can be re-verified after the code moves.
-- **When the test is fixed**, follow "Pushing Back Fixed Replicating Tests" below.
+  prints, not the values you expect. You can keep that check as a script in `test/debug_cues/` (one per issue), so the cues can be re-verified after the code moves.
+- These scripts are local debugging aids: git **SHOULD** ignore the folder, so never commit them, and do not mention them in docstrings or issues.
+- **Name the commit** that the line numbers and values were recorded on. Ensure code convention compliance before recording them. After each
+  merge, rerun the cue scripts and correct the cues of the issues that are still open.
+- **Verify the "after" values too.** Apply a trial fix in a scratch copy, never in the repository, and run every
+  documented command there. A reproduction command must succeed once the defect is fixed; if it still fails, it has
+  found another defect.
+- **Warn about the tempting wrong fix.** If an obvious change passes the test but breaks something else, say so, and name
+  the control test that guards against it.
+- **Tests that capture the terminal** (for example, through Click's `CliRunner`) cannot be debugged with `pdb`. Say so,
+  and have the cue script run the command directly.
+- **Performance defects** that raise no error need no breakpoints. Give a measuring script that exits with 0 only when
+  the defect is fixed.
+- **Skipped is not passed.** If a test needs an optional dependency, say so in its docstring, and make sure that CI
+  installs it. Read the number of skipped tests in the CI log, not only the result.
+- **Before pushing a fix**, the developer runs `git show --stat HEAD` and confirms that it lists both the library file and the test file.
+  The developer waits until `watch -n 20 gh pr checks` shows that every check has passed before merging.
+- **When the test is fixed**, remove its xfail marker, delete its cue script, and reduce its docstring to the issue as it originally was: what was wrong, why, and what the test exercises. Leave out debugging, cues and the fix, which the commit covers. Correct any introduction that still says the test fails.
+- **Explain the obvious alternative.** If an existing argument or helper looks sufficient, say why it is or is not.
+- **Separate needed changes from optional ones**, and say what must be deleted.
+- **Read the output, not only the test result**. Give the exact output to expect, and say when a test passes with a wrong one. Try variations of the input, such as another order, on the trial fix.
 
-## Pushing Back Fixed Replicating Tests
+## Fixing Defects: From Issue to Merge
 
-Once a fix lands, the issue body in the test's docstring has served its purpose: the issue's history now belongs in
-git, next to the change that resolved it. The developer makes the commits; the agent prepares the test and
-documentation edits, drafts the commit messages and the PR body, and steps the developer through it.
+This is a cycle. Each pass takes the next open item of the master list, and ends on an updated `master`, from which the
+branch for the item after it is created. The master list documents the items in a suggested order, informed by
+interactions between defects and severity.
 
-- **The test.** Remove its `xfail` marker. For a parametrized test that is only partly fixed, move the marker onto the
-  cases that still fail (`pytest.param(..., marks=pytest.mark.xfail(strict=True, reason=...))`). Do not loosen an
-  assertion to make a test pass.
-- **Its docstring.** Replace the issue body with a short regression note: the behaviour the test guards, and the issue
-  (and item) it came from, for example `Regression test for #12, item 5: fuxi.proof answers a rule whose body has a
-  functional built-in.` Delete `## Steps to reproduce`, `## Expected`, `## Actual`, `## Root cause`, `## How to fix` and
-  `## Debugging`. A partly fixed test keeps an issue body that describes only the part still open.
-- **Its debugging cues.** Delete the test's cues from its `test/debug_cues/` script, or delete the script when none
-  remain. Run the scripts for the tests that are still open, and update any cue the fix moved.
-- **Other tests the fix touches.** A test elsewhere whose `xfail` marker names the fixed cause (for example
-  `raises=KeyError`) must be updated to its current failure, or the run fails. Run the whole suite, not just the file.
-- **The fix commit carries the context the docstring loses.** To the best extent, when fixing issue items, hold the library
-  change together with its test and edits, so there is a documented trail of how it was fixed and what files were involved.
-- Its message has:
-    - a subject in the imperative, naming the behaviour and the item: `Fix fuxi.proof for rules with a functional
-      built-in (#12, item 5)`;
-    - **Problem:** the symptom, from the old `## Summary` and `## Actual`;
-    - **Cause:** the old `## Root cause`, corrected by what the debugging found. Each layer, if there were several;
-    - **Fix:** what changed, file by file, and why;
-    - **Tests:** the test node IDs that now pass, and the markers moved or removed;
-    - `Refs #N` while other items of the issue are still open; `Fixes #N` only when the last one is fixed.
-- **Separate commits** for work that is not a fix: a new feature the fixes build on (commit it first), conventions
-  and documentation, and unrelated cleanups. Leave generated or local files, such as a `uv.lock` change, out unless
-  they are intended.
-- **The pull request.** Its body gives:
-    - a summary;
-    - the issue items it fixes, each with its commit;
-    - the items and tests still open (the remaining `xfail` tests), so that reviewers know what is not covered;
-    - how it was tested: the full-suite counts before and after;
-    - anything a reviewer should look at closely.
-  Leave the issue open while any item remains, and tick off the fixed items in it.
+Rules for the agent, in every step:
+- **The developer runs every command that changes git or GitHub.** The agent gives the exact commands, says what output
+  to expect, and never offers to run them.
+- **One item at a time, in one checkout.** No worktrees, and no commands for a later item before this one is merged.
+- **Say which item and step this is** at the top of each hand-over, and stop there until the developer reports back.
+
+Issues are drafted and filed once, before the first pass; steps 2 to 7 repeat for each item. An item that is not a defect,
+such as tooling or a feature, has no issue: skip steps 1 and 3, and step 4 if the agent was asked to write the change.
+
+1. **Issue.** The agent groups defects that share a cause, a trigger or a component into one issue, and gives independent
+   ones their own. It drafts each issue from the docstrings of the replicating tests, checks that the reproductions
+   work, and hands over the command that files it. The developer files the issue. The agent then adds the issue's number
+   to the master list and every other reference to it.
+2. **Branch.** The developer creates the item's branch from the updated `master` (`git switch -c fix/<topic>`, for
+   example). One issue has one branch and one PR.
+3. **Tests.** The developer commits the replicating tests, as strict `xfail`, as the first commit on the branch.
+4. **Brief and fix.** The agent briefs the developer on the whole issue: the order of its defects, the cues for each (see
+   "Debugging Failing Tests"), and the expected test totals. The developer implements the fix.
+5. **Review and commit.** The agent reviews the fix, makes sure that any specifics about the debugging process and cues
+   are removed (see above), and drafts the commit message. The developer commits.
+6. **PR and merge.** The agent drafts the PR body, with `Fixes #<issue>`. The developer pushes the branch, opens the PR,
+   waits for CI, merges, and deletes the branch, locally and on GitHub.
+7. **Return to `master`.** The developer updates it: `git switch master && git pull --ff-only`. The agent then updates the
+   master list, rechecks the cues that are still open, and hands over step 2 for the next item.
